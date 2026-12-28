@@ -50,7 +50,7 @@ export function RelatorioEvolucaoMensal({
   cartoes = [],
   tipoContaInicial = "todos",
   permitirFiltroTipoConta = true,
-  titulo = "Relatório de Evolução Mensal",
+  titulo = "Relatório de Evolução",
   subtitulo = "Acompanhe a evolução de receitas, despesas fixas e variáveis entre os períodos escolhidos.",
   compacto = false,
 }: RelatorioEvolucaoMensalProps) {

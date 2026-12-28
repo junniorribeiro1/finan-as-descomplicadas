@@ -1259,7 +1259,7 @@ function Dashboard() {
           cartoes={dadosBrutos?.cartoes || []}
           tipoContaInicial={tipoConta}
           permitirFiltroTipoConta={true}
-          titulo="Relatório de Evolução Mensal"
+          titulo="Relatório de Evolução"
           subtitulo="Selecione o período de datas para acompanhar sua evolução de receitas, despesas fixas e variáveis."
         />
       </div>

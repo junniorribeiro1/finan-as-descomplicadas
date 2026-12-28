@@ -2081,7 +2081,7 @@ function AdminPage() {
                     tipoContaInicial="todos"
                     permitirFiltroTipoConta={true}
                     compacto={true}
-                    titulo={`Evolução Mensal — ${alunoSelecionado.full_name}`}
+                    titulo={`Relatório de Evolução — ${alunoSelecionado.full_name}`}
                     subtitulo="Analise a evolução de receitas, despesas fixas e variáveis do cliente no período selecionado."
                   />
                 )}
