@@ -509,14 +509,6 @@ export function AppShell({
                 <span>Compartilhamento</span>
               </Link>
               <Link
-                to="/importar-dados"
-                onClick={() => setMenuUsuarioAberto(false)}
-                className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-stone-200 hover:bg-white/[0.08] hover:text-white transition-colors"
-              >
-                <Upload className="h-4 w-4 text-emerald-400" />
-                <span>Importar Dados</span>
-              </Link>
-              <Link
                 to="/perfil"
                 search={{ acao: "alterar-senha" }}
                 onClick={() => setMenuUsuarioAberto(false)}
@@ -674,17 +666,6 @@ export function AppShell({
                   >
                     <Users className="h-4 w-4 text-purple-400" />
                     <span>Compartilhamento</span>
-                  </Link>
-                  <Link
-                    to="/importar-dados"
-                    onClick={() => {
-                      setMenuUsuarioMobileAberto(false);
-                      setAberto(false);
-                    }}
-                    className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-stone-200 hover:bg-white/[0.08] hover:text-white transition-colors"
-                  >
-                    <Upload className="h-4 w-4 text-emerald-400" />
-                    <span>Importar Dados</span>
                   </Link>
                   <Link
                     to="/perfil"

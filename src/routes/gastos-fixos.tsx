@@ -25,6 +25,10 @@ import { supabase } from "@/lib/supabase";
 import {
   notificarAtualizacaoFinanceira,
   carregarCategoriasUsuario,
+  parseObservacaoGastoFixo,
+  serializeObservacaoGastoFixo,
+  obterValorGastoFixoNoMes,
+  chaveMesAno,
   type GastoFixoItem,
   type CartaoItem,
 } from "@/lib/financial-service";
@@ -127,6 +131,7 @@ function GastosFixos() {
   const [formaPagamento, setFormaPagamento] = useState("Boleto");
   const [cartaoId, setCartaoId] = useState("");
   const [ativo, setAtivo] = useState(true);
+  const [valorVariavel, setValorVariavel] = useState(false);
   const [observacao, setObservacao] = useState("");
 
   // Modal de EDIÇÃO
@@ -139,6 +144,9 @@ function GastosFixos() {
   const [editFormaPagamento, setEditFormaPagamento] = useState("Boleto");
   const [editCartaoId, setEditCartaoId] = useState("");
   const [editAtivo, setEditAtivo] = useState(true);
+  const [editValorVariavel, setEditValorVariavel] = useState(false);
+  const [editValorMesAtual, setEditValorMesAtual] = useState("");
+  const [editValoresMensais, setEditValoresMensais] = useState<Record<string, number>>({});
   const [editObservacao, setEditObservacao] = useState("");
 
   // Cartões de crédito do usuário
@@ -287,22 +295,27 @@ function GastosFixos() {
       const { data: fixData, error } = await Promise.race([queryPromise, timeoutPromise]);
 
       if (!error && fixData) {
-        const mapeados = fixData.map((f: any) => ({
-          id: f.id,
-          user_id: f.user_id,
-          nome: f.nome || "Sem nome",
-          valor: Number(f.valor) || 0,
-          diaVenc: Number(f.dia_venc) || 5,
-          status: f.status || "Pendente",
-          categoria: f.categoria || (f.tipo_conta === "empresa" ? "Serviços" : "Moradia"),
-          formaPagamento: f.forma_pagamento || "Boleto",
-          ativo: f.ativo ?? true,
-          tipoConta: (f.tipo_conta as "pessoal" | "empresa") || "pessoal",
-          observacao: f.observacao,
-          cartaoId: f.cartao_id || undefined,
-          compraCartaoId: f.compra_cartao_id || undefined,
-          created_at: f.created_at,
-        }));
+        const mapeados: GastoFixoItem[] = fixData.map((f: any) => {
+          const parsedObs = parseObservacaoGastoFixo(f.observacao);
+          return {
+            id: f.id,
+            user_id: f.user_id,
+            nome: f.nome || "Sem nome",
+            valor: Number(f.valor) || 0,
+            diaVenc: Number(f.dia_venc) || 5,
+            status: f.status || "Pendente",
+            categoria: f.categoria || (f.tipo_conta === "empresa" ? "Serviços" : "Moradia"),
+            formaPagamento: f.forma_pagamento || "Boleto",
+            ativo: f.ativo ?? true,
+            tipoConta: (f.tipo_conta as "pessoal" | "empresa") || "pessoal",
+            observacao: parsedObs.observacaoLimpa || undefined,
+            valorVariavel: parsedObs.valorVariavel,
+            valoresMensais: parsedObs.valoresMensais,
+            cartaoId: f.cartao_id || undefined,
+            compraCartaoId: f.compra_cartao_id || undefined,
+            created_at: f.created_at,
+          };
+        });
         setGastos(mapeados);
         if (typeof window !== "undefined") {
           try {
@@ -329,12 +342,17 @@ function GastosFixos() {
     return gastos.filter((g) => (g.tipoConta || "pessoal") === tipoConta);
   }, [gastos, tipoConta]);
 
-  // Cálculos dos Top Cards baseados estritamente na conta ativa (Pessoal ou Empresa)
+  const chavePeriodoAtivo = chaveMesAno(periodo.ano, periodo.mesIndex);
+
+  // Cálculos dos Top Cards baseados estritamente na conta ativa (Pessoal ou Empresa) e valor do mês selecionado
   const gastosAtivosConta = gastosFiltradosPorConta.filter((g) => g.ativo);
-  const totalMes = gastosAtivosConta.reduce((acc, curr) => acc + curr.valor, 0);
+  const totalMes = gastosAtivosConta.reduce(
+    (acc, curr) => acc + obterValorGastoFixoNoMes(curr, periodo.ano, periodo.mesIndex),
+    0
+  );
   const totalPagos = gastosAtivosConta
     .filter((g) => g.status === "Pago")
-    .reduce((acc, curr) => acc + curr.valor, 0);
+    .reduce((acc, curr) => acc + obterValorGastoFixoNoMes(curr, periodo.ano, periodo.mesIndex), 0);
   const totalPendentes = Math.max(0, totalMes - totalPagos);
   const pctPago = totalMes > 0 ? Math.round((totalPagos / totalMes) * 100) : 0;
   const pctPendente = totalMes > 0 ? 100 - pctPago : 0;
@@ -382,6 +400,14 @@ function GastosFixos() {
     }
 
     const diaParsed = Math.min(31, Math.max(1, parseInt(diaVenc) || 5));
+    const valoresMensaisIniciais: Record<string, number> = valorVariavel
+      ? { [chavePeriodoAtivo]: parsedValor }
+      : {};
+    const observacaoSerializada = serializeObservacaoGastoFixo(
+      observacao.trim(),
+      valorVariavel,
+      valoresMensaisIniciais
+    );
     const novoGastoTemp: GastoFixoItem = {
       id: "temp-" + Date.now(),
       user_id: user?.id,
@@ -394,12 +420,15 @@ function GastosFixos() {
       ativo,
       tipoConta,
       observacao: observacao.trim() || undefined,
+      valorVariavel,
+      valoresMensais: valoresMensaisIniciais,
       cartaoId: formaPagamento === "Cartão de Crédito" ? cartaoId : undefined,
     };
 
     setGastos((prev) => [...prev, novoGastoTemp].sort((a, b) => a.diaVenc - b.diaVenc));
     setNome("");
     setValor("");
+    setValorVariavel(false);
     setObservacao("");
 
     try {
@@ -454,7 +483,7 @@ function GastosFixos() {
             forma_pagamento: novoGastoTemp.formaPagamento,
             ativo: novoGastoTemp.ativo,
             tipo_conta: tipoConta,
-            observacao: novoGastoTemp.observacao,
+            observacao: observacaoSerializada,
             cartao_id: formaPagamento === "Cartão de Crédito" ? cartaoId : null,
             compra_cartao_id: compraCartaoIdGerada,
           })
@@ -469,6 +498,7 @@ function GastosFixos() {
               .eq("id", compraCartaoIdGerada);
           }
 
+          const parsedIns = parseObservacaoGastoFixo(inserted.observacao);
           setGastos((prev) =>
             prev.map((item) =>
               item.id === novoGastoTemp.id
@@ -483,7 +513,9 @@ function GastosFixos() {
                     formaPagamento: inserted.forma_pagamento,
                     ativo: inserted.ativo ?? true,
                     tipoConta: (inserted.tipo_conta as "pessoal" | "empresa") || "pessoal",
-                    observacao: inserted.observacao,
+                    observacao: parsedIns.observacaoLimpa || undefined,
+                    valorVariavel: parsedIns.valorVariavel,
+                    valoresMensais: parsedIns.valoresMensais,
                     cartaoId: inserted.cartao_id || undefined,
                     compraCartaoId: inserted.compra_cartao_id || undefined,
                     created_at: inserted.created_at,
@@ -567,6 +599,13 @@ function GastosFixos() {
     setEditFormaPagamento(g.formaPagamento);
     setEditCartaoId(g.cartaoId || (cartoesDisponiveis[0]?.id || ""));
     setEditAtivo(g.ativo);
+    const mapaMensal = { ...(g.valoresMensais || {}) };
+    setEditValoresMensais(mapaMensal);
+    setEditValorVariavel(Boolean(g.valorVariavel) || Object.keys(mapaMensal).length > 0);
+    const valMes = mapaMensal[chavePeriodoAtivo];
+    setEditValorMesAtual(
+      typeof valMes === "number" ? valMes.toFixed(2).replace(".", ",") : ""
+    );
     setEditObservacao(g.observacao || "");
   };
 
@@ -597,6 +636,23 @@ function GastosFixos() {
     }
 
     const diaParsed = Math.min(31, Math.max(1, parseInt(editDiaVenc) || 5));
+    const novosValoresMensais: Record<string, number> = { ...editValoresMensais };
+    if (editValorMesAtual.trim()) {
+      const valMesParsed = parseFloat(editValorMesAtual.replace(/\./g, "").replace(",", "."));
+      if (!Number.isNaN(valMesParsed) && valMesParsed >= 0) {
+        novosValoresMensais[chavePeriodoAtivo] = valMesParsed;
+      }
+    } else {
+      delete novosValoresMensais[chavePeriodoAtivo];
+    }
+
+    const ehVariavelFinal = editValorVariavel || Object.keys(novosValoresMensais).length > 0;
+    const obsSerializada = serializeObservacaoGastoFixo(
+      editObservacao.trim(),
+      ehVariavelFinal,
+      novosValoresMensais
+    );
+
     const atualizado: GastoFixoItem = {
       ...gastoEditando,
       nome: editNome.trim(),
@@ -608,6 +664,8 @@ function GastosFixos() {
       cartaoId: editFormaPagamento === "Cartão de Crédito" ? editCartaoId : undefined,
       ativo: editAtivo,
       observacao: editObservacao.trim() || undefined,
+      valorVariavel: ehVariavelFinal,
+      valoresMensais: novosValoresMensais,
     };
 
     setGastos((prev) =>
@@ -676,7 +734,7 @@ function GastosFixos() {
             categoria: atualizado.categoria,
             forma_pagamento: atualizado.formaPagamento,
             ativo: atualizado.ativo,
-            observacao: atualizado.observacao,
+            observacao: obsSerializada,
             cartao_id: editFormaPagamento === "Cartão de Crédito" ? editCartaoId : null,
             compra_cartao_id: compraIdFinal || null,
           })
@@ -895,6 +953,92 @@ function GastosFixos() {
                     )}
                   />
                 </button>
+              </div>
+
+              {/* Valor variável entre meses */}
+              <div className="rounded-2xl border border-amber-500/25 bg-amber-500/[0.06] p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-amber-200 block leading-tight">
+                      Valor variável entre meses
+                    </span>
+                    <span className="text-[10px] text-stone-400 block">
+                      Permite definir um valor final específico para cada mês
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditValorVariavel(!editValorVariavel)}
+                    className={cn(
+                      "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer",
+                      editValorVariavel ? "bg-amber-500" : "bg-stone-700"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "inline-block h-4 w-4 rounded-full bg-white transition-transform shadow-sm",
+                        editValorVariavel ? "translate-x-6" : "translate-x-1"
+                      )}
+                    />
+                  </button>
+                </div>
+
+                {editValorVariavel && (
+                  <div className="space-y-2 pt-1 border-t border-white/[0.06]">
+                    <div>
+                      <label className="text-[11px] font-medium text-stone-300 mb-1 block">
+                        Valor final em <strong className="text-amber-300">{periodo.rotuloExibicao}</strong> (R$)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={editValorMesAtual}
+                          onChange={(e) => setEditValorMesAtual(e.target.value)}
+                          placeholder={`Padrão: ${editValor || "0,00"}`}
+                          className="w-full rounded-xl border border-amber-500/30 bg-[#1e1e1e] px-3 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+                        />
+                        {editValorMesAtual && (
+                          <button
+                            type="button"
+                            onClick={() => setEditValorMesAtual("")}
+                            className="shrink-0 rounded-lg border border-white/10 px-2 py-1.5 text-[10px] text-stone-400 hover:text-white cursor-pointer"
+                            title="Voltar ao valor padrão neste mês"
+                          >
+                            Padrão
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {Object.keys(editValoresMensais).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {Object.entries(editValoresMensais)
+                          .sort(([a], [b]) => a.localeCompare(b))
+                          .map(([mesKey, vMes]) => (
+                            <span
+                              key={mesKey}
+                              className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10px] text-stone-300 font-mono"
+                            >
+                              {mesKey}: {brl(vMes)}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const copia = { ...editValoresMensais };
+                                  delete copia[mesKey];
+                                  setEditValoresMensais(copia);
+                                  if (mesKey === chavePeriodoAtivo) setEditValorMesAtual("");
+                                }}
+                                className="text-stone-400 hover:text-rose-400 cursor-pointer ml-0.5"
+                                title="Remover ajuste deste mês"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -1206,6 +1350,33 @@ function GastosFixos() {
                 </div>
               )}
 
+              {/* Toggle Valor Variável entre Meses */}
+              <div className="flex items-center justify-between py-1">
+                <div>
+                  <span className="text-xs font-semibold text-stone-200 block leading-tight">
+                    Valor variável entre meses
+                  </span>
+                  <span className="text-[11px] text-stone-400 block">
+                    Ex.: luz, água, gás — permite ajustar o valor final de cada mês
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setValorVariavel(!valorVariavel)}
+                  className={cn(
+                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer",
+                    valorVariavel ? "bg-amber-500" : "bg-stone-700"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "inline-block h-4 w-4 rounded-full bg-white transition-transform shadow-sm",
+                      valorVariavel ? "translate-x-6" : "translate-x-1"
+                    )}
+                  />
+                </button>
+              </div>
+
               {/* Toggle Ativo */}
               <div className="flex items-center justify-between py-1">
                 <div>
@@ -1365,10 +1536,17 @@ function GastosFixos() {
                       </div>
 
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <p className="text-xs font-bold text-white leading-tight truncate">
                             {g.nome}
                           </p>
+                          {(g.valorVariavel || (g.valoresMensais && Object.keys(g.valoresMensais).length > 0)) && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                              {g.valoresMensais && Object.prototype.hasOwnProperty.call(g.valoresMensais, chavePeriodoAtivo)
+                                ? `Ajustado (${periodo.mesTexto})`
+                                : "Valor variável"}
+                            </span>
+                          )}
                           {!g.ativo && (
                             <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-stone-800 text-stone-400">
                               Pausado
@@ -1401,9 +1579,18 @@ function GastosFixos() {
                     </div>
 
                     <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                      <span className="font-display text-xs sm:text-sm font-bold text-white font-mono">
-                        {brl(g.valor)}
-                      </span>
+                      <div className="text-right">
+                        <span className="font-display text-xs sm:text-sm font-bold text-white font-mono block">
+                          {brl(obterValorGastoFixoNoMes(g, periodo.ano, periodo.mesIndex))}
+                        </span>
+                        {g.valoresMensais &&
+                          Object.prototype.hasOwnProperty.call(g.valoresMensais, chavePeriodoAtivo) &&
+                          g.valoresMensais[chavePeriodoAtivo] !== g.valor && (
+                            <span className="text-[10px] text-stone-500 font-mono block">
+                              base: {brl(g.valor)}
+                            </span>
+                          )}
+                      </div>
 
                       {/* Botão de Alternar Status Pago / Pendente */}
                       <button

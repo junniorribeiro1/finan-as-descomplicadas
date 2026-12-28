@@ -31,9 +31,90 @@ export interface GastoFixoItem {
   ativo: boolean;
   tipoConta?: "pessoal" | "empresa";
   observacao?: string | undefined;
+  valorVariavel?: boolean;
+  valoresMensais?: Record<string, number>;
   cartaoId?: string | undefined;
   compraCartaoId?: string | undefined;
   created_at?: string;
+}
+
+const OBS_META_REGEX = /\n?<!--ORG_VM:([\s\S]*?)-->\s*$/;
+
+export function chaveMesAno(ano: number, mesIndex: number): string {
+  return `${ano}-${String(mesIndex + 1).padStart(2, "0")}`;
+}
+
+export function parseObservacaoGastoFixo(raw?: string | null): {
+  observacaoLimpa: string;
+  valorVariavel: boolean;
+  valoresMensais: Record<string, number>;
+} {
+  if (!raw || typeof raw !== "string") {
+    return { observacaoLimpa: "", valorVariavel: false, valoresMensais: {} };
+  }
+  const match = raw.match(OBS_META_REGEX);
+  if (!match) {
+    return { observacaoLimpa: raw, valorVariavel: false, valoresMensais: {} };
+  }
+  const observacaoLimpa = raw.replace(OBS_META_REGEX, "").trimEnd();
+  try {
+    const parsed = JSON.parse(match[1] || "{}") as {
+      v?: boolean;
+      m?: Record<string, unknown>;
+    };
+    const valoresMensais: Record<string, number> = {};
+    if (parsed.m && typeof parsed.m === "object") {
+      for (const [k, val] of Object.entries(parsed.m)) {
+        const num = Number(val);
+        if (/^\d{4}-\d{2}$/.test(k) && Number.isFinite(num) && num >= 0) {
+          valoresMensais[k] = num;
+        }
+      }
+    }
+    return {
+      observacaoLimpa,
+      valorVariavel: Boolean(parsed.v) || Object.keys(valoresMensais).length > 0,
+      valoresMensais,
+    };
+  } catch {
+    return { observacaoLimpa, valorVariavel: false, valoresMensais: {} };
+  }
+}
+
+export function serializeObservacaoGastoFixo(
+  observacaoLimpa?: string | null,
+  valorVariavel?: boolean,
+  valoresMensais?: Record<string, number>
+): string | null {
+  const texto = (observacaoLimpa || "").replace(OBS_META_REGEX, "").trim();
+  const mapaLimpo: Record<string, number> = {};
+  if (valoresMensais) {
+    for (const [k, val] of Object.entries(valoresMensais)) {
+      const num = Number(val);
+      if (/^\d{4}-\d{2}$/.test(k) && Number.isFinite(num) && num >= 0) {
+        mapaLimpo[k] = num;
+      }
+    }
+  }
+  const temMeta = Boolean(valorVariavel) || Object.keys(mapaLimpo).length > 0;
+  if (!temMeta) {
+    return texto || null;
+  }
+  const metaStr = `<!--ORG_VM:${JSON.stringify({ v: Boolean(valorVariavel), m: mapaLimpo })}-->`;
+  return texto ? `${texto}\n${metaStr}` : metaStr;
+}
+
+export function obterValorGastoFixoNoMes(
+  gasto: Pick<GastoFixoItem, "valor" | "valoresMensais">,
+  ano: number,
+  mesIndex: number
+): number {
+  const chave = chaveMesAno(ano, mesIndex);
+  if (gasto.valoresMensais && Object.prototype.hasOwnProperty.call(gasto.valoresMensais, chave)) {
+    const val = Number(gasto.valoresMensais[chave]);
+    if (Number.isFinite(val)) return val;
+  }
+  return Number(gasto.valor) || 0;
 }
 
 export interface GastoVariavelItem {
@@ -139,16 +220,53 @@ export interface ResumoFinanceiro {
   totalCofrinhos: number;
   gastosFixosTotal: number;
   gastosVariaveisTotal: number;
+  gastosVariaveisBrutoTotal: number;
+  gastosVariaveisLista: GastoVariavelItem[];
   faturaCartaoTotal: number;
   comprasCartaoLista: CompraProjetada[];
   gastosPorCategoria: GastosPorCategoriaItem[];
   gastosFixosLista: GastoFixoItem[];
   evolucaoSaldoDiario: { dia: number; saldo: number }[];
-  comparativoMensal: { mes: string; receitas: number; despesas: number }[];
+  comparativoMensal: {
+    mes: string;
+    receitas: number;
+    despesas: number;
+    fixos: number;
+    variaveis: number;
+    cartao: number;
+    saldo: number;
+  }[];
   recebimentosMensal: { mes: string; valor: number }[];
   rotuloPeriodo: string;
   mesIndex: number;
   ano: number;
+}
+
+export interface EvolucaoMensalItem {
+  chave: string; // YYYY-MM
+  mesIndex: number;
+  ano: number;
+  rotulo: string; // ex: "Jan/26"
+  rotuloCompleto: string; // ex: "Janeiro de 2026"
+  receitas: number;
+  gastosFixos: number;
+  gastosVariaveis: number;
+  faturaCartao: number;
+  totalDespesas: number;
+  saldo: number;
+}
+
+export interface RelatorioEvolucaoPeriodo {
+  meses: EvolucaoMensalItem[];
+  totalReceitas: number;
+  totalGastosFixos: number;
+  totalGastosVariaveis: number;
+  totalFaturaCartao: number;
+  totalDespesas: number;
+  saldoAcumulado: number;
+  mediaReceitas: number;
+  mediaDespesas: number;
+  taxaPoupancaPct: number;
 }
 
 const CATEGORIA_CORES: Record<string, string> = {
@@ -175,11 +293,20 @@ export function calcularResumoFinanceiro(
   cofrinhos: CofrinhoItem[] = [],
   tipoConta?: "pessoal" | "empresa",
   periodo?: { mesIndex: number; ano: number },
-  comprasCartao: CompraCartaoItem[] = []
+  comprasCartao: CompraCartaoItem[] = [],
+  cartoes: CartaoItem[] = []
 ): ResumoFinanceiro {
   const perAtivo = periodo ?? getPeriodoAtivo();
   const mesAlvo = perAtivo.mesIndex;
   const anoAlvo = perAtivo.ano;
+
+  // Mapa rápido de dia de fechamento por cartão
+  const fechamentoPorCartao: Record<string, number> = {};
+  for (const c of cartoes) {
+    if (c.id && typeof c.diaFechamento === "number") {
+      fechamentoPorCartao[c.id] = c.diaFechamento;
+    }
+  }
 
   const recConta = tipoConta
     ? recebimentos.filter((r) => (r.tipoConta || "pessoal") === tipoConta)
@@ -200,9 +327,14 @@ export function calcularResumoFinanceiro(
     return ano === anoAlvo && mesIndex === mesAlvo;
   });
   const totalReceitas = recMes.reduce((acc, curr) => acc + (Number(curr.valor) || 0), 0);
-  
-  // Gastos fixos ativos (recorrentes mensalmente)
-  const gastosFixosAtivos = fixosBase.filter((g) => g.ativo);
+
+  // Gastos fixos ativos (recorrentes mensalmente, respeitando variações de valor por mês)
+  const gastosFixosAtivos = fixosBase
+    .filter((g) => g.ativo)
+    .map((g) => ({
+      ...g,
+      valor: obterValorGastoFixoNoMes(g, anoAlvo, mesAlvo),
+    }));
   // Se for pago no cartão de crédito E já estiver vinculado à compras_cartao, evita duplicidade com a fatura
   const gastosFixosSemCartao = gastosFixosAtivos.filter(
     (g) => !(g.formaPagamento === "Cartão de Crédito" && g.compraCartaoId)
@@ -214,16 +346,23 @@ export function calcularResumoFinanceiro(
     const { ano, mesIndex } = extrairAnoMes(v.data);
     return ano === anoAlvo && mesIndex === mesAlvo;
   });
-  // Se for pago no cartão de crédito, o impacto mensal da fatura entra em faturaCartaoTotal
-  const gastosVariaveisSemCartao = varMes.filter(
-    (v) => !(v.formaPagamento === "Cartão de Crédito" && (v.compraCartaoId || v.cartaoId))
-  );
+  const gastosVariaveisBrutoTotal = varMes.reduce((acc, curr) => acc + (Number(curr.valor) || 0), 0);
+
+  // Evita duplicidade com compras_cartao somente quando existe registro vinculado em compras_cartao
+  const comprasCartaoIds = new Set(cartaoConta.map((c) => c.id));
+  const gastosVariaveisSemCartao = varMes.filter((v) => {
+    if (v.formaPagamento === "Cartão de Crédito") {
+      if (v.compraCartaoId && comprasCartaoIds.has(v.compraCartaoId)) return false;
+      if (cartaoConta.some((c) => c.gastoOrigemId === v.id)) return false;
+    }
+    return true;
+  });
   const gastosVariaveisTotal = gastosVariaveisSemCartao.reduce((acc, curr) => acc + (Number(curr.valor) || 0), 0);
-  
-  // Projeção das parcelas de cartão de crédito no mês/ano ativo
+
+  // Projeção das parcelas de cartão de crédito no mês/ano ativo (respeitando dia de fechamento)
   const comprasCartaoProjetadas: CompraProjetada[] = [];
   for (const cp of cartaoConta) {
-    const proj = projetarCompraParaMes(cp, mesAlvo, anoAlvo);
+    const proj = projetarCompraParaMes(cp, mesAlvo, anoAlvo, fechamentoPorCartao[cp.cartaoId]);
     if (proj) {
       comprasCartaoProjetadas.push(proj);
     }
@@ -299,14 +438,14 @@ export function calcularResumoFinanceiro(
     }
   });
 
-  gastosFixosAtivos.forEach((g) => {
+  gastosFixosSemCartao.forEach((g) => {
     const dia = Math.min(30, Math.max(1, g.diaVenc || 5));
     if (diaMovimentos[dia]) {
       diaMovimentos[dia].saidas += Number(g.valor) || 0;
     }
   });
 
-  varMes.forEach((g) => {
+  gastosVariaveisSemCartao.forEach((g) => {
     const dia = Math.min(30, Math.max(1, extrairAnoMes(g.data).dia));
     if (diaMovimentos[dia]) {
       diaMovimentos[dia].saidas += Number(g.valor) || 0;
@@ -330,7 +469,9 @@ export function calcularResumoFinanceiro(
 
   // Comparativo Mensal (12 meses do ano selecionado anoAlvo)
   const mesReceitas: number[] = new Array(12).fill(0);
-  const mesDespesas: number[] = new Array(12).fill(0);
+  const mesFixos: number[] = new Array(12).fill(0);
+  const mesVariaveis: number[] = new Array(12).fill(0);
+  const mesCartao: number[] = new Array(12).fill(0);
 
   recConta.forEach((r) => {
     const { ano, mesIndex } = extrairAnoMes(r.data);
@@ -339,33 +480,52 @@ export function calcularResumoFinanceiro(
     }
   });
 
-  gastosFixosAtivos.forEach((g) => {
+  const fixosAtivosRawSemCartao = fixosBase.filter(
+    (g) => g.ativo && !(g.formaPagamento === "Cartão de Crédito" && g.compraCartaoId)
+  );
+  fixosAtivosRawSemCartao.forEach((g) => {
     for (let m = 0; m < 12; m++) {
-      mesDespesas[m] = (mesDespesas[m] || 0) + (Number(g.valor) || 0);
+      mesFixos[m] = (mesFixos[m] || 0) + obterValorGastoFixoNoMes(g, anoAlvo, m);
     }
   });
 
   varConta.forEach((g) => {
+    if (g.formaPagamento === "Cartão de Crédito") {
+      if (g.compraCartaoId && comprasCartaoIds.has(g.compraCartaoId)) return;
+      if (cartaoConta.some((c) => c.gastoOrigemId === g.id)) return;
+    }
     const { ano, mesIndex } = extrairAnoMes(g.data);
     if (ano === anoAlvo && mesIndex >= 0 && mesIndex < 12) {
-      mesDespesas[mesIndex] = (mesDespesas[mesIndex] || 0) + (Number(g.valor) || 0);
+      mesVariaveis[mesIndex] = (mesVariaveis[mesIndex] || 0) + (Number(g.valor) || 0);
     }
   });
 
   cartaoConta.forEach((cp) => {
+    const fech = fechamentoPorCartao[cp.cartaoId];
     for (let m = 0; m < 12; m++) {
-      const proj = projetarCompraParaMes(cp, m, anoAlvo);
+      const proj = projetarCompraParaMes(cp, m, anoAlvo, fech);
       if (proj) {
-        mesDespesas[m] = (mesDespesas[m] || 0) + (Number(proj.valor) || 0);
+        mesCartao[m] = (mesCartao[m] || 0) + (Number(proj.valor) || 0);
       }
     }
   });
 
-  const comparativoMensal = MESES_ROTULOS.map((mes, idx) => ({
-    mes,
-    receitas: mesReceitas[idx] || 0,
-    despesas: mesDespesas[idx] || 0,
-  }));
+  const comparativoMensal = MESES_ROTULOS.map((mes, idx) => {
+    const receitas = mesReceitas[idx] || 0;
+    const fixos = mesFixos[idx] || 0;
+    const variaveis = mesVariaveis[idx] || 0;
+    const cartao = mesCartao[idx] || 0;
+    const despesas = fixos + variaveis + cartao;
+    return {
+      mes,
+      receitas,
+      despesas,
+      fixos,
+      variaveis,
+      cartao,
+      saldo: receitas - despesas,
+    };
+  });
 
   const recebimentosMensal = MESES_ROTULOS.map((mes, idx) => ({
     mes,
@@ -385,6 +545,8 @@ export function calcularResumoFinanceiro(
     totalCofrinhos,
     gastosFixosTotal,
     gastosVariaveisTotal,
+    gastosVariaveisBrutoTotal,
+    gastosVariaveisLista: varMes,
     faturaCartaoTotal,
     comprasCartaoLista: comprasCartaoProjetadas,
     gastosPorCategoria,
@@ -395,6 +557,139 @@ export function calcularResumoFinanceiro(
     rotuloPeriodo,
     mesIndex: mesAlvo,
     ano: anoAlvo,
+  };
+}
+
+/**
+ * Calcula a evolução financeira mês a mês entre duas datas (mês/ano início até mês/ano fim),
+ * usada no Relatório de Evolução Mensal (tanto para o Cliente quanto para o Administrador Geral).
+ */
+export function calcularEvolucaoMensalPorPeriodo(params: {
+  recebimentos: RecebimentoItem[];
+  gastosFixos: GastoFixoItem[];
+  gastosVariaveis: GastoVariavelItem[];
+  comprasCartao?: CompraCartaoItem[];
+  cartoes?: CartaoItem[];
+  inicio: { ano: number; mesIndex: number };
+  fim: { ano: number; mesIndex: number };
+  tipoConta?: "pessoal" | "empresa" | "todos";
+}): RelatorioEvolucaoPeriodo {
+  const {
+    recebimentos,
+    gastosFixos,
+    gastosVariaveis,
+    comprasCartao = [],
+    cartoes = [],
+    tipoConta = "todos",
+  } = params;
+
+  let startTotal = params.inicio.ano * 12 + params.inicio.mesIndex;
+  let endTotal = params.fim.ano * 12 + params.fim.mesIndex;
+  if (endTotal < startTotal) {
+    const tmp = startTotal;
+    startTotal = endTotal;
+    endTotal = tmp;
+  }
+  // Limite de segurança de até 60 meses (5 anos) por consulta
+  if (endTotal - startTotal > 59) {
+    startTotal = endTotal - 59;
+  }
+
+  const filtroConta = tipoConta === "todos" ? undefined : tipoConta;
+  const fechamentoPorCartao: Record<string, number> = {};
+  for (const c of cartoes) {
+    if (c.id && typeof c.diaFechamento === "number") {
+      fechamentoPorCartao[c.id] = c.diaFechamento;
+    }
+  }
+
+  const recConta = filtroConta
+    ? recebimentos.filter((r) => (r.tipoConta || "pessoal") === filtroConta)
+    : recebimentos;
+  const fixosAtivos = (
+    filtroConta
+      ? gastosFixos.filter((g) => (g.tipoConta || "pessoal") === filtroConta)
+      : gastosFixos
+  ).filter((g) => g.ativo && !(g.formaPagamento === "Cartão de Crédito" && g.compraCartaoId));
+  const varConta = filtroConta
+    ? gastosVariaveis.filter((v) => (v.tipoConta || "pessoal") === filtroConta)
+    : gastosVariaveis;
+  const cartaoConta = filtroConta
+    ? comprasCartao.filter((c) => (c.tipoConta || "pessoal") === filtroConta)
+    : comprasCartao;
+
+  const comprasCartaoIds = new Set(cartaoConta.map((c) => c.id));
+
+  const meses: EvolucaoMensalItem[] = [];
+  for (let t = startTotal; t <= endTotal; t++) {
+    const ano = Math.floor(t / 12);
+    const mesIndex = t % 12;
+
+    const receitas = recConta
+      .filter((r) => {
+        const d = extrairAnoMes(r.data);
+        return d.ano === ano && d.mesIndex === mesIndex;
+      })
+      .reduce((acc, r) => acc + (Number(r.valor) || 0), 0);
+
+    const fixos = fixosAtivos.reduce(
+      (acc, g) => acc + obterValorGastoFixoNoMes(g, ano, mesIndex),
+      0
+    );
+
+    const variaveis = varConta
+      .filter((v) => {
+        if (v.formaPagamento === "Cartão de Crédito") {
+          if (v.compraCartaoId && comprasCartaoIds.has(v.compraCartaoId)) return false;
+          if (cartaoConta.some((c) => c.gastoOrigemId === v.id)) return false;
+        }
+        const d = extrairAnoMes(v.data);
+        return d.ano === ano && d.mesIndex === mesIndex;
+      })
+      .reduce((acc, v) => acc + (Number(v.valor) || 0), 0);
+
+    const faturaCartao = cartaoConta.reduce((acc, cp) => {
+      const proj = projetarCompraParaMes(cp, mesIndex, ano, fechamentoPorCartao[cp.cartaoId]);
+      return acc + (proj ? Number(proj.valor) || 0 : 0);
+    }, 0);
+
+    const totalDespesas = fixos + variaveis + faturaCartao;
+    const saldo = receitas - totalDespesas;
+
+    meses.push({
+      chave: chaveMesAno(ano, mesIndex),
+      mesIndex,
+      ano,
+      rotulo: `${MESES_ROTULOS[mesIndex]}/${String(ano).slice(-2)}`,
+      rotuloCompleto: `${NOMES_MESES[mesIndex]} de ${ano}`,
+      receitas,
+      gastosFixos: fixos,
+      gastosVariaveis: variaveis,
+      faturaCartao,
+      totalDespesas,
+      saldo,
+    });
+  }
+
+  const totalReceitas = meses.reduce((a, m) => a + m.receitas, 0);
+  const totalGastosFixos = meses.reduce((a, m) => a + m.gastosFixos, 0);
+  const totalGastosVariaveis = meses.reduce((a, m) => a + m.gastosVariaveis, 0);
+  const totalFaturaCartao = meses.reduce((a, m) => a + m.faturaCartao, 0);
+  const totalDespesas = meses.reduce((a, m) => a + m.totalDespesas, 0);
+  const saldoAcumulado = totalReceitas - totalDespesas;
+  const qtd = Math.max(1, meses.length);
+
+  return {
+    meses,
+    totalReceitas,
+    totalGastosFixos,
+    totalGastosVariaveis,
+    totalFaturaCartao,
+    totalDespesas,
+    saldoAcumulado,
+    mediaReceitas: totalReceitas / qtd,
+    mediaDespesas: totalDespesas / qtd,
+    taxaPoupancaPct: totalReceitas > 0 ? Math.round((saldoAcumulado / totalReceitas) * 100) : 0,
   };
 }
 
@@ -480,22 +775,27 @@ export async function carregarDadosFinanceirosUsuario(userId: string) {
       created_at: r.created_at,
     }));
 
-    const gastosFixos: GastoFixoItem[] = (fixData || []).map((f: any) => ({
-      id: f.id,
-      user_id: f.user_id,
-      nome: f.nome,
-      valor: Number(f.valor) || 0,
-      diaVenc: Number(f.dia_venc) || 5,
-      status: f.status || "Pendente",
-      categoria: f.categoria || "Moradia",
-      formaPagamento: f.forma_pagamento || "Boleto",
-      ativo: f.ativo ?? true,
-      tipoConta: (f.tipo_conta as "pessoal" | "empresa") || "pessoal",
-      observacao: f.observacao,
-      cartaoId: f.cartao_id || undefined,
-      compraCartaoId: f.compra_cartao_id || undefined,
-      created_at: f.created_at,
-    }));
+    const gastosFixos: GastoFixoItem[] = (fixData || []).map((f: any) => {
+      const parsedObs = parseObservacaoGastoFixo(f.observacao);
+      return {
+        id: f.id,
+        user_id: f.user_id,
+        nome: f.nome,
+        valor: Number(f.valor) || 0,
+        diaVenc: Number(f.dia_venc) || 5,
+        status: f.status || "Pendente",
+        categoria: f.categoria || "Moradia",
+        formaPagamento: f.forma_pagamento || "Boleto",
+        ativo: f.ativo ?? true,
+        tipoConta: (f.tipo_conta as "pessoal" | "empresa") || "pessoal",
+        observacao: parsedObs.observacaoLimpa || undefined,
+        valorVariavel: parsedObs.valorVariavel,
+        valoresMensais: parsedObs.valoresMensais,
+        cartaoId: f.cartao_id || undefined,
+        compraCartaoId: f.compra_cartao_id || undefined,
+        created_at: f.created_at,
+      };
+    });
 
     const gastosVariaveis: GastoVariavelItem[] = (varData || []).map((v: any) => ({
       id: v.id,
@@ -606,7 +906,8 @@ export async function carregarDadosFinanceirosUsuario(userId: string) {
       cofrinhos,
       undefined,
       undefined,
-      comprasCartao
+      comprasCartao,
+      cartoes
     );
 
     // Atualiza resumo no Supabase para o Admin
@@ -629,7 +930,8 @@ export async function carregarDadosFinanceirosUsuario(userId: string) {
             parsed.cofrinhos || [],
             undefined,
             undefined,
-            parsed.comprasCartao || []
+            parsed.comprasCartao || [],
+            parsed.cartoes || []
           );
           return { ...parsed, resumo };
         } catch {}

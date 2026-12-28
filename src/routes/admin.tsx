@@ -54,6 +54,15 @@ import {
   calculatePlanExpiration,
   type CanonicalPlanCode,
 } from "@/lib/plans";
+import { RelatorioEvolucaoMensal } from "@/components/app/RelatorioEvolucaoMensal";
+import {
+  parseObservacaoGastoFixo,
+  type RecebimentoItem,
+  type GastoFixoItem,
+  type GastoVariavelItem,
+  type CompraCartaoItem,
+  type CartaoItem,
+} from "@/lib/financial-service";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
@@ -113,6 +122,140 @@ function AdminPage() {
 
   // Estado do Modal de Raio-X Financeiro
   const [alunoSelecionado, setAlunoSelecionado] = useState<AlunoFinanceiro | null>(null);
+  const [carregandoEvolucaoAluno, setCarregandoEvolucaoAluno] = useState(false);
+  const [dadosEvolucaoAluno, setDadosEvolucaoAluno] = useState<{
+    recebimentos: RecebimentoItem[];
+    gastosFixos: GastoFixoItem[];
+    gastosVariaveis: GastoVariavelItem[];
+    comprasCartao: CompraCartaoItem[];
+    cartoes: CartaoItem[];
+  }>({
+    recebimentos: [],
+    gastosFixos: [],
+    gastosVariaveis: [],
+    comprasCartao: [],
+    cartoes: [],
+  });
+
+  // Carrega histórico detalhado do aluno selecionado para o Relatório de Evolução Mensal
+  useEffect(() => {
+    const alunoId = alunoSelecionado?.id;
+    if (!alunoId || alunoId.startsWith("exemplo-")) {
+      setDadosEvolucaoAluno({
+        recebimentos: [],
+        gastosFixos: [],
+        gastosVariaveis: [],
+        comprasCartao: [],
+        cartoes: [],
+      });
+      return;
+    }
+
+    let cancelado = false;
+    setCarregandoEvolucaoAluno(true);
+
+    Promise.all([
+      supabase.from("recebimentos").select("*").eq("user_id", alunoId),
+      supabase.from("gastos_fixos").select("*").eq("user_id", alunoId),
+      supabase.from("gastos_variaveis").select("*").eq("user_id", alunoId),
+      supabase.from("compras_cartao").select("*").eq("user_id", alunoId),
+      supabase.from("cartoes_credito").select("*").eq("user_id", alunoId),
+    ])
+      .then(([recRes, fixRes, varRes, compRes, cartRes]) => {
+        if (cancelado) return;
+        const recebimentos: RecebimentoItem[] = (recRes.data || []).map((r: any) => ({
+          id: r.id,
+          user_id: r.user_id,
+          descricao: r.descricao,
+          valor: Number(r.valor) || 0,
+          data: r.data,
+          categoria: r.categoria,
+          banco: r.banco,
+          tipoConta: (r.tipo_conta as "pessoal" | "empresa") || "pessoal",
+          created_at: r.created_at,
+        }));
+        const gastosFixos: GastoFixoItem[] = (fixRes.data || []).map((f: any) => {
+          const parsedObs = parseObservacaoGastoFixo(f.observacao);
+          return {
+            id: f.id,
+            user_id: f.user_id,
+            nome: f.nome,
+            valor: Number(f.valor) || 0,
+            diaVenc: Number(f.dia_venc) || 5,
+            status: f.status || "Pendente",
+            categoria: f.categoria || "Moradia",
+            formaPagamento: f.forma_pagamento || "Boleto",
+            ativo: f.ativo ?? true,
+            tipoConta: (f.tipo_conta as "pessoal" | "empresa") || "pessoal",
+            observacao: parsedObs.observacaoLimpa || undefined,
+            valorVariavel: parsedObs.valorVariavel,
+            valoresMensais: parsedObs.valoresMensais,
+            cartaoId: f.cartao_id || undefined,
+            compraCartaoId: f.compra_cartao_id || undefined,
+            created_at: f.created_at,
+          };
+        });
+        const gastosVariaveis: GastoVariavelItem[] = (varRes.data || []).map((v: any) => ({
+          id: v.id,
+          user_id: v.user_id,
+          descricao: v.descricao,
+          valor: Number(v.valor) || 0,
+          data: v.data,
+          status: v.status || "Pago",
+          categoria: v.categoria || "Outros",
+          formaPagamento: v.forma_pagamento || "PIX",
+          tipoConta: (v.tipo_conta as "pessoal" | "empresa") || "pessoal",
+          cartaoId: v.cartao_id || undefined,
+          compraCartaoId: v.compra_cartao_id || undefined,
+          parcelasTotal: v.parcelas_total || 1,
+          created_at: v.created_at,
+        }));
+        const comprasCartao: CompraCartaoItem[] = (compRes.data || []).map((cp: any) => ({
+          id: cp.id,
+          cartaoId: cp.cartao_id,
+          descricao: cp.descricao,
+          categoria: cp.categoria,
+          valor: Number(cp.valor) || 0,
+          data: cp.data,
+          parcelaAtual: cp.parcela_atual || 1,
+          parcelasTotal: cp.parcelas_total || 1,
+          tipoConta: (cp.tipo_conta as "pessoal" | "empresa") || "pessoal",
+          gastoOrigemId: cp.gasto_origem_id || undefined,
+          origemTipo: cp.origem_tipo || undefined,
+          created_at: cp.created_at,
+        }));
+        const cartoes: CartaoItem[] = (cartRes.data || []).map((c: any) => ({
+          id: c.id,
+          user_id: c.user_id,
+          nome: c.nome,
+          ultimosDigitos: c.ultimos_digitos || "0000",
+          limiteTotal: Number(c.limite_total) || 0,
+          faturaAtual: Number(c.fatura_atual) || 0,
+          diaFechamento: Number(c.dia_fechamento) || 3,
+          diaVencimento: Number(c.dia_vencimento) || 10,
+          cor: c.cor || "black",
+          tipoConta: (c.tipo_conta as "pessoal" | "empresa") || "pessoal",
+          created_at: c.created_at,
+        }));
+        setDadosEvolucaoAluno({
+          recebimentos,
+          gastosFixos,
+          gastosVariaveis,
+          comprasCartao,
+          cartoes,
+        });
+      })
+      .catch((err) => {
+        console.error("Erro ao carregar evolução mensal do aluno:", err);
+      })
+      .finally(() => {
+        if (!cancelado) setCarregandoEvolucaoAluno(false);
+      });
+
+    return () => {
+      cancelado = true;
+    };
+  }, [alunoSelecionado?.id]);
   // Estado do Modal Dedicado de Gestão e Liberação de Patentes
   const [alunoGerenciandoPatente, setAlunoGerenciandoPatente] = useState<AlunoFinanceiro | null>(null);
   // Estado do Modal Dedicado de Gestão de Dias Gratuitos / Bônus
@@ -1920,6 +2063,28 @@ function AdminPage() {
                     }}
                   />
                 </div>
+              </div>
+
+              {/* RELATÓRIO DE EVOLUÇÃO MENSAL DO CLIENTE (ADMIN) */}
+              <div className="space-y-2">
+                {carregandoEvolucaoAluno ? (
+                  <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-6 text-center text-xs text-stone-400">
+                    Carregando histórico mensal do cliente...
+                  </div>
+                ) : (
+                  <RelatorioEvolucaoMensal
+                    recebimentos={dadosEvolucaoAluno.recebimentos}
+                    gastosFixos={dadosEvolucaoAluno.gastosFixos}
+                    gastosVariaveis={dadosEvolucaoAluno.gastosVariaveis}
+                    comprasCartao={dadosEvolucaoAluno.comprasCartao}
+                    cartoes={dadosEvolucaoAluno.cartoes}
+                    tipoContaInicial="todos"
+                    permitirFiltroTipoConta={true}
+                    compacto={true}
+                    titulo={`Evolução Mensal — ${alunoSelecionado.full_name}`}
+                    subtitulo="Analise a evolução de receitas, despesas fixas e variáveis do cliente no período selecionado."
+                  />
+                )}
               </div>
 
               {/* GESTÃO DE PLANO & ASSINATURA (EXCLUSIVO ADMINISTRADOR) */}

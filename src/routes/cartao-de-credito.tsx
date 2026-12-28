@@ -10,6 +10,7 @@ import {
   usePeriodoAtivo,
   projetarCompraParaMes,
   calcularParcelasRestantesNoMes,
+  calcularMesPrimeiraFatura,
   NOMES_MESES,
   type CompraProjetada,
 } from "@/lib/periodo";
@@ -271,14 +272,14 @@ function CartaoCredito() {
     }
   }, [cartoesFiltrados, cartaoSelecionadoId]);
 
-  // Compras da fatura do cartão ativo projetadas para o período selecionado
+  // Compras da fatura do cartão ativo projetadas para o período selecionado (respeitando dia de fechamento)
   const comprasDoCartaoAtivo = useMemo(() => {
     if (!cartaoAtivo) return [];
     const comprasDoCartao = compras.filter((cp) => cp.cartaoId === cartaoAtivo.id);
 
     const projetadas: CompraProjetada[] = [];
     for (const cp of comprasDoCartao) {
-      const proj = projetarCompraParaMes(cp, periodo.mesIndex, periodo.ano);
+      const proj = projetarCompraParaMes(cp, periodo.mesIndex, periodo.ano, cartaoAtivo.diaFechamento);
       if (proj) {
         projetadas.push(proj);
       }
@@ -295,9 +296,11 @@ function CartaoCredito() {
   const getLimiteComprometidoCartao = (cartaoId: string) => {
     const comprasCartao = compras.filter((cp) => cp.cartaoId === cartaoId);
     if (comprasCartao.length === 0) return 0;
+    const cartaoObj = cartoes.find((c) => c.id === cartaoId);
+    const diaFech = cartaoObj?.diaFechamento;
 
     const somaComprometida = comprasCartao.reduce((acc, cp) => {
-      const restantes = calcularParcelasRestantesNoMes(cp, periodo.mesIndex, periodo.ano);
+      const restantes = calcularParcelasRestantesNoMes(cp, periodo.mesIndex, periodo.ano, diaFech);
       return acc + cp.valor * restantes;
     }, 0);
 
@@ -309,7 +312,7 @@ function CartaoCredito() {
     return cartoesFiltrados.reduce((acc, c) => {
       const comprasCartao = compras.filter((cp) => cp.cartaoId === c.id);
       const faturaMes = comprasCartao.reduce((s, cp) => {
-        const proj = projetarCompraParaMes(cp, periodo.mesIndex, periodo.ano);
+        const proj = projetarCompraParaMes(cp, periodo.mesIndex, periodo.ano, c.diaFechamento);
         return s + (proj ? proj.valor : 0);
       }, 0);
       return acc + faturaMes;
@@ -1538,6 +1541,27 @@ function CartaoCredito() {
                   />
                 </div>
               </div>
+
+              {cartaoAtivo && (() => {
+                const prevFatura = calcularMesPrimeiraFatura(compraData, cartaoAtivo.diaFechamento);
+                return (
+                  <div
+                    className={cn(
+                      "rounded-xl border px-3 py-2 text-[11px] flex items-center gap-2",
+                      prevFatura.mesProximo
+                        ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                        : "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
+                    )}
+                  >
+                    <Calendar className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {prevFatura.mesProximo
+                        ? `Após fechamento (dia ${cartaoAtivo.diaFechamento}): 1ª fatura em ${prevFatura.rotulo}.`
+                        : `Antes do fechamento (dia ${cartaoAtivo.diaFechamento}): entra na fatura de ${prevFatura.rotulo}.`}
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

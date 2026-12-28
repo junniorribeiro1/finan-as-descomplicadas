@@ -46,15 +46,38 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
   }, [error]);
 
+  const errorMessage =
+    error instanceof Error
+      ? error.message || error.name
+      : typeof error === "string"
+        ? error
+        : JSON.stringify(error) || String(error || "Erro desconhecido");
+  const errorStack = error instanceof Error ? error.stack : undefined;
+
+  const isLocalPreview =
+    import.meta.env.DEV ||
+    (typeof window !== "undefined" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname));
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <div className="max-w-md text-center">
+      <div className="max-w-lg text-center">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
           This page didn't load
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
           Something went wrong on our end. You can try refreshing or head back home.
         </p>
+        {isLocalPreview && errorMessage && (
+          <div className="mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left text-xs text-red-300">
+            <p className="font-mono font-semibold break-words">{errorMessage}</p>
+            {errorStack && (
+              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] opacity-80">
+                {errorStack}
+              </pre>
+            )}
+          </div>
+        )}
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
             onClick={() => {
@@ -102,7 +125,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "google-site-verification", content: "google-site-verification-token" },
       {
         httpEquiv: "Content-Security-Policy",
-        content: "font-src 'self' data:; default-src 'self' 'unsafe-inline' 'unsafe-eval' https: blob: data:;",
+        content: "font-src 'self' data:; default-src 'self' 'unsafe-inline' 'unsafe-eval' https: ws: wss: blob: data:;",
       },
     ],
     links: [
@@ -166,16 +189,23 @@ function RootShell({ children }: { children: ReactNode }) {
           dangerouslySetInnerHTML={{
             __html: `
               if ('serviceWorker' in navigator) {
-                window.addEventListener('load', function() {
-                  var regSW = function() {
-                    navigator.serviceWorker.register('/service-worker.js').catch(function() {});
-                  };
-                  if ('requestIdleCallback' in window) {
-                    requestIdleCallback(regSW, { timeout: 3000 });
-                  } else {
-                    setTimeout(regSW, 2500);
-                  }
-                });
+                var isLocalhost = ['localhost', '127.0.0.1', '[::1]'].indexOf(window.location.hostname) !== -1;
+                if (isLocalhost) {
+                  navigator.serviceWorker.getRegistrations().then(function(regs) {
+                    regs.forEach(function(reg) { reg.unregister(); });
+                  }).catch(function() {});
+                } else {
+                  window.addEventListener('load', function() {
+                    var regSW = function() {
+                      navigator.serviceWorker.register('/service-worker.js').catch(function() {});
+                    };
+                    if ('requestIdleCallback' in window) {
+                      requestIdleCallback(regSW, { timeout: 3000 });
+                    } else {
+                      setTimeout(regSW, 2500);
+                    }
+                  });
+                }
               }
               window.addEventListener('beforeinstallprompt', function(e) {
                 e.preventDefault();

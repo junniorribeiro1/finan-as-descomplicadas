@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth-context";
 import { usePeriodoAtivo } from "@/lib/periodo";
 import { PATENTES, getPatentePorNivel, EscudoPatente, PatenteInfo } from "@/lib/patentes";
 import { CelebracaoPatenteModal } from "@/components/app/CelebracaoPatenteModal";
+import { RelatorioEvolucaoMensal } from "@/components/app/RelatorioEvolucaoMensal";
 import {
   Trophy,
   ArrowRight,
@@ -63,7 +64,7 @@ const mesesRotulos = [
 ];
 
 const mesesRecebimentos = [
-  "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"
+  "Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"
 ];
 
 const diasMes = Array.from({ length: 30 }, (_, i) => i + 1);
@@ -149,7 +150,8 @@ function Dashboard() {
       dadosBrutos.cofrinhos || [],
       tipoConta,
       { mesIndex: periodo.mesIndex, ano: periodo.ano },
-      dadosBrutos.comprasCartao || []
+      dadosBrutos.comprasCartao || [],
+      dadosBrutos.cartoes || []
     );
     setResumo(res);
   }, [dadosBrutos, tipoConta, periodo.mesIndex, periodo.ano]);
@@ -174,7 +176,8 @@ function Dashboard() {
             dados.cofrinhos || [],
             tipoConta,
             { mesIndex: periodo.mesIndex, ano: periodo.ano },
-            dados.comprasCartao || []
+            dados.comprasCartao || [],
+            dados.cartoes || []
           );
           setResumo(res);
           setCofrinhosLista(dados.cofrinhos || []);
@@ -237,8 +240,8 @@ function Dashboard() {
     {
       rotulo: "TOTAL DE GASTOS",
       valor: brl(resumo.totalGastos),
-      descricao: `Fixos ${brl(resumo.gastosFixosTotal)} + Var ${brl(resumo.gastosVariaveisTotal)}${
-        resumo.faturaCartaoTotal > 0 ? ` + Cartão ${brl(resumo.faturaCartaoTotal)}` : ""
+      descricao: `Fixos ${brl(resumo.gastosFixosTotal)} • Var ${brl(resumo.gastosVariaveisBrutoTotal)}${
+        resumo.faturaCartaoTotal > 0 ? ` • Cartão ${brl(resumo.faturaCartaoTotal)}` : ""
       }`,
       icone: "/icons/kpi/gastos@2x.png",
       bordaHover:
@@ -326,10 +329,19 @@ function Dashboard() {
   const tetoComp = Math.ceil(maxComp * 1.15);
   const passosComp = [4, 3, 2, 1, 0].map((step) => (tetoComp * step) / 4);
 
-  // Escala para Recebimentos Mensal
+  // Escala para Recebimentos Mensal (12 meses Jan-Dez)
   const recsValores = resumo.recebimentosMensal.map((r) => r.valor);
   const maxRecReal = Math.max(10, ...recsValores);
   const tetoRec = Math.ceil(maxRecReal * 1.15);
+  const pontosRecSvg = useMemo(() => {
+    const total = Math.max(1, resumo.recebimentosMensal.length);
+    return resumo.recebimentosMensal.map((r, idx) => {
+      const x = total > 1 ? (idx / (total - 1)) * 100 : 50;
+      const y = 100 - (r.valor / tetoRec) * 100;
+      return { x, y: Math.max(4, Math.min(96, y)), valor: r.valor, mes: r.mes };
+    });
+  }, [resumo.recebimentosMensal, tetoRec]);
+  const recSvgPolyline = pontosRecSvg.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(" ");
 
   return (
     <AppShell>
@@ -759,11 +771,17 @@ function Dashboard() {
                       <span className="block font-bold text-white text-sm leading-tight">
                         {mesesRotulos[hoverMesComp]} de {periodo.ano}
                       </span>
-                      <span className="mt-1.5 block text-xs font-semibold text-[#f87171] whitespace-nowrap">
-                        Despesas : {brl(resumo.comparativoMensal[hoverMesComp]?.despesas || 0)}
+                      <span className="mt-1.5 block text-xs font-semibold text-[#34d399] whitespace-nowrap">
+                        Receitas: {brl(resumo.comparativoMensal[hoverMesComp]?.receitas || 0)}
                       </span>
-                      <span className="mt-0.5 block text-xs font-semibold text-[#34d399] whitespace-nowrap">
-                        Receitas : {brl(resumo.comparativoMensal[hoverMesComp]?.receitas || 0)}
+                      <span className="mt-0.5 block text-xs font-semibold text-[#f87171] whitespace-nowrap">
+                        Despesas: {brl(resumo.comparativoMensal[hoverMesComp]?.despesas || 0)}
+                      </span>
+                      <span className="mt-1 block text-[10px] text-stone-400 whitespace-nowrap">
+                        Fixas {brl(resumo.comparativoMensal[hoverMesComp]?.fixos || 0)} • Var {brl(resumo.comparativoMensal[hoverMesComp]?.variaveis || 0)}
+                        {(resumo.comparativoMensal[hoverMesComp]?.cartao || 0) > 0
+                          ? ` • Cartão ${brl(resumo.comparativoMensal[hoverMesComp]?.cartao || 0)}`
+                          : ""}
                       </span>
                     </div>
                   </div>
@@ -878,6 +896,94 @@ function Dashboard() {
               )}
             </div>
           </div>
+          {/* Card: Despesas Variáveis do mês */}
+          <div className="rounded-2xl border border-white/[0.06] bg-[#151515] p-5 sm:p-6 shadow-sm flex flex-col justify-between min-h-[220px]">
+            <div>
+              <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-stone-300">
+                    Despesas variáveis ({periodo.mesTexto})
+                  </span>
+                  <span className="text-[11px] text-stone-500">
+                    ({resumo.gastosVariaveisLista.length} itens)
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="font-display text-sm font-bold text-[#F97316]">
+                    {brl(resumo.gastosVariaveisBrutoTotal)}
+                  </span>
+                  {resumo.gastosVariaveisBrutoTotal !== resumo.gastosVariaveisTotal && (
+                    <span className="block text-[10px] text-stone-500">
+                      Direto: {brl(resumo.gastosVariaveisTotal)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {resumo.gastosVariaveisLista.length === 0 ? (
+                <div className="py-8 text-center">
+                  <p className="text-xs text-stone-400">
+                    Nenhuma despesa variável cadastrada em {periodo.rotuloExibicao}.
+                  </p>
+                  <Link
+                    to="/gastos-variaveis"
+                    className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[#F97316] hover:underline"
+                  >
+                    Cadastrar em Gastos Variáveis
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              ) : (
+                <div className="mt-3 divide-y divide-white/[0.04] max-h-56 overflow-y-auto pr-1">
+                  {resumo.gastosVariaveisLista.slice(0, 6).map((v) => (
+                    <div
+                      key={v.id}
+                      className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="h-7 w-7 shrink-0 rounded-lg bg-orange-500/10 flex items-center justify-center text-[#F97316]">
+                          <CreditCard className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-medium text-white truncate">{v.descricao}</p>
+                          <p className="text-[11px] text-stone-400">
+                            {v.categoria} • {v.formaPagamento}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="font-bold text-white font-mono">
+                          {brl(v.valor)}
+                        </span>
+                        <span
+                          className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-bold border",
+                            v.status === "Pago"
+                              ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                              : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                          )}
+                        >
+                          {v.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+
+                  {resumo.gastosVariaveisLista.length > 6 && (
+                    <div className="pt-2 text-center">
+                      <Link
+                        to="/gastos-variaveis"
+                        className="text-xs text-stone-400 hover:text-white transition-colors"
+                      >
+                        Ver todas as {resumo.gastosVariaveisLista.length} despesas variáveis →
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* COLUNA DA DIREITA */}
@@ -944,61 +1050,69 @@ function Dashboard() {
                   <div className="h-px w-full bg-white/[0.04]" />
                   <div className="h-px w-full bg-white/[0.04]" />
                   <div className="h-px w-full bg-white/[0.04]" />
-                  {/* Linha Azul com Bolinhas */}
-                  <div className="relative flex items-center">
-                    <div className="h-[2px] w-full bg-[#3B82F6]" />
-                    <div className="absolute inset-0 flex justify-between">
-                      {mesesRecebimentos.map((_, i) => (
-                        <div
-                          key={i}
-                          className="h-2 w-2 -translate-y-[3px] rounded-full bg-[#3B82F6] ring-2 ring-[#151515]"
-                        />
-                      ))}
-                    </div>
-                  </div>
+                  <div className="h-px w-full bg-white/[0.08]" />
+                </div>
+
+                {/* Gráfico SVG dinâmico com valores reais dos 12 meses */}
+                <svg
+                  className="pointer-events-none absolute inset-0 h-full w-full overflow-visible z-10"
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                >
+                  <polyline
+                    fill="none"
+                    stroke="#3B82F6"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={recSvgPolyline}
+                  />
+                </svg>
+
+                {/* Pontos nos meses */}
+                <div className="pointer-events-none absolute inset-0 z-10">
+                  {pontosRecSvg.map((p, i) => (
+                    <div
+                      key={p.mes}
+                      className={cn(
+                        "absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#3B82F6] ring-2 ring-[#151515] transition-transform",
+                        hoverMesRec === i && "scale-150 ring-white"
+                      )}
+                      style={{ left: `${p.x}%`, top: `${p.y}%` }}
+                    />
+                  ))}
                 </div>
 
                 {/* Elementos de Hover: Guia vertical, Ponto em anel branco e Tooltip */}
-                {hoverMesRec !== null && (
-                  <div className="pointer-events-none absolute inset-0 z-10">
+                {hoverMesRec !== null && pontosRecSvg[hoverMesRec] && (
+                  <div className="pointer-events-none absolute inset-0 z-20">
                     <div
                       className="absolute top-0 bottom-0 w-[1px] bg-white/40"
                       style={{
-                        left: `${(hoverMesRec / (mesesRecebimentos.length - 1)) * 100}%`,
-                      }}
-                    />
-                    <div
-                      className="absolute bottom-0 h-3 w-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-[#3B82F6] ring-2 ring-white shadow-[0_0_8px_rgba(59,130,246,0.6)]"
-                      style={{
-                        left: `${(hoverMesRec / (mesesRecebimentos.length - 1)) * 100}%`,
+                        left: `${pontosRecSvg[hoverMesRec].x}%`,
                       }}
                     />
                     {/* Tooltip flutuante escuro com valor em azul */}
                     <div
-                      className="absolute rounded-xl border border-white/10 bg-[#1a1a1a]/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-md min-w-[120px]"
+                      className="absolute rounded-xl border border-white/10 bg-[#1a1a1a]/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-md min-w-[125px]"
                       style={{
-                        left: `clamp(65px, ${(hoverMesRec / (mesesRecebimentos.length - 1)) * 100}%, calc(100% - 65px))`,
-                        top: "40%",
+                        left: `clamp(65px, ${pontosRecSvg[hoverMesRec].x}%, calc(100% - 65px))`,
+                        top: pontosRecSvg[hoverMesRec].y > 50 ? "28%" : "72%",
                         transform: "translate(-50%, -50%)",
                       }}
                     >
                       <span className="block font-bold text-white text-sm leading-tight">
-                        {mesesRecebimentos[hoverMesRec]}
+                        {pontosRecSvg[hoverMesRec].mes} de {periodo.ano}
                       </span>
                       <span className="mt-1 block text-xs font-semibold text-[#3B82F6] whitespace-nowrap">
-                        valor :{" "}
-                        {brl(
-                          resumo.recebimentosMensal.find(
-                            (r) => r.mes === mesesRecebimentos[hoverMesRec]
-                          )?.valor || 0
-                        )}
+                        Receita: {brl(pontosRecSvg[hoverMesRec].valor)}
                       </span>
                     </div>
                   </div>
                 )}
 
                 {/* Overlay de captura de hover para cada mês */}
-                <div className="absolute inset-0 flex z-20">
+                <div className="absolute inset-0 flex z-30">
                   {mesesRecebimentos.map((m, i) => (
                     <div
                       key={m}
@@ -1010,7 +1124,7 @@ function Dashboard() {
                 </div>
               </div>
 
-              {/* Eixo X: Fev a Dez */}
+              {/* Eixo X: Jan a Dez */}
               <div className="mt-2 flex justify-between text-[10px] text-stone-500">
                 {mesesRecebimentos.map((m, i) => (
                   <span
@@ -1133,6 +1247,21 @@ function Dashboard() {
             </Link>
           )}
         </div>
+      </div>
+
+      {/* 5. Relatório de Evolução Mensal por Período */}
+      <div className="mt-4">
+        <RelatorioEvolucaoMensal
+          recebimentos={dadosBrutos?.recebimentos || []}
+          gastosFixos={dadosBrutos?.gastosFixos || []}
+          gastosVariaveis={dadosBrutos?.gastosVariaveis || []}
+          comprasCartao={dadosBrutos?.comprasCartao || []}
+          cartoes={dadosBrutos?.cartoes || []}
+          tipoContaInicial={tipoConta}
+          permitirFiltroTipoConta={true}
+          titulo="Relatório de Evolução Mensal"
+          subtitulo="Selecione o período de datas para acompanhar sua evolução de receitas, despesas fixas e variáveis."
+        />
       </div>
     </AppShell>
   );

@@ -1050,39 +1050,7 @@ function Perfil() {
           </div>
         </Panel>
 
-        {/* 4. CARD DE IMPORTAR DADOS */}
-        <Panel className="p-6 sm:p-8">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-            <div className="flex items-start gap-4">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
-                <Upload className="h-5 w-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base sm:text-lg font-bold text-foreground">
-                    Importar Dados Financeiros
-                  </h3>
-                  <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300 uppercase tracking-wider">
-                    Automação
-                  </span>
-                </div>
-                <p className="text-xs text-muted-foreground mt-1 max-w-md leading-relaxed">
-                  Importe extratos bancários nos formatos OFX, CSV ou backups de planilhas para preencher suas movimentações financeiras no Organiz.AI com facilidade.
-                </p>
-              </div>
-            </div>
-
-            <Link
-              to="/importar-dados"
-              className="group inline-flex items-center justify-center gap-2 self-start sm:self-auto rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-emerald-950/40 hover:brightness-110 active:scale-95 transition-all shrink-0"
-            >
-              <span>Acessar Importação</span>
-              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-            </Link>
-          </div>
-        </Panel>
-
-        {/* 5. CARD DE SUPORTE E ATENDIMENTO */}
+        {/* 4. CARD DE SUPORTE E ATENDIMENTO */}
         <Panel className="p-6 sm:p-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
             <div className="flex items-start gap-4">

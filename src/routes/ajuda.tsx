@@ -76,12 +76,6 @@ const faqList: FaqItem[] = [
       "Totalmente. Suas informações são protegidas com criptografia de ponta a ponta e rígidos protocolos de segurança. Apenas você e os usuários autorizados têm acesso.",
   },
   {
-    id: "faq-6",
-    pergunta: "Posso importar dados de outro app?",
-    resposta:
-      "Sim. Na aba 'Importar dados' você pode carregar extratos bancários em formato OFX, CSV ou planilhas Excel para sincronizar seu histórico financeiro rapidamente.",
-  },
-  {
     id: "faq-7",
     pergunta: "Como entrar em contato com o suporte?",
     resposta:

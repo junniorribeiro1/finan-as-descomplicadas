@@ -169,6 +169,42 @@ export interface CompraProjetada {
   origemTipo?: "gasto_variavel" | "gasto_fixo" | undefined;
 }
 
+/**
+ * Calcula em qual mês/ano de fatura entra a primeira parcela de uma compra no cartão,
+ * considerando o dia de fechamento do cartão:
+ * - Compra feita APÓS o dia de fechamento (dia > diaFechamento): entra na fatura do mês subsequente (+1 mês).
+ * - Compra feita ANTES OU NO dia de fechamento (dia <= diaFechamento): entra na fatura do próprio mês cadastrado.
+ */
+export function calcularDeslocamentoFechamento(diaCompra: number, diaFechamento?: number): number {
+  if (
+    typeof diaFechamento === "number" &&
+    Number.isFinite(diaFechamento) &&
+    diaFechamento >= 1 &&
+    diaFechamento <= 31 &&
+    diaCompra > diaFechamento
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+export function calcularMesPrimeiraFatura(
+  dataStr: string,
+  diaFechamento?: number
+): { ano: number; mesIndex: number; mesProximo: boolean; rotulo: string } {
+  const { ano, mesIndex, dia } = extrairAnoMes(dataStr);
+  const deslocamento = calcularDeslocamentoFechamento(dia, diaFechamento);
+  const totalMeses = ano * 12 + mesIndex + deslocamento;
+  const anoFatura = Math.floor(totalMeses / 12);
+  const mesFatura = totalMeses % 12;
+  return {
+    ano: anoFatura,
+    mesIndex: mesFatura,
+    mesProximo: deslocamento === 1,
+    rotulo: `${NOMES_MESES[mesFatura]} de ${anoFatura}`,
+  };
+}
+
 export function projetarCompraParaMes(
   compra: {
     id: string;
@@ -184,14 +220,16 @@ export function projetarCompraParaMes(
     origemTipo?: "gasto_variavel" | "gasto_fixo" | undefined;
   },
   mesAlvoIndex: number,
-  anoAlvo: number
+  anoAlvo: number,
+  diaFechamento?: number
 ): CompraProjetada | null {
   const { ano: anoCompra, mesIndex: mesCompra, dia } = extrairAnoMes(compra.data);
   const totalParcelas = Math.max(1, compra.parcelasTotal || 1);
   const parcelaOriginal = Math.max(1, compra.parcelaAtual || 1);
+  const deslocamento = calcularDeslocamentoFechamento(dia, diaFechamento);
 
-  // Mês em que a primeira parcela (1/X) venceu ou vence
-  const mesesAtePrimeira = anoCompra * 12 + mesCompra - (parcelaOriginal - 1);
+  // Mês em que a primeira parcela (1/X) entra na fatura considerando o fechamento do cartão
+  const mesesAtePrimeira = anoCompra * 12 + mesCompra + deslocamento - (parcelaOriginal - 1);
   const mesesAlvo = anoAlvo * 12 + mesAlvoIndex;
 
   const diffDesdePrimeira = mesesAlvo - mesesAtePrimeira;
@@ -231,13 +269,15 @@ export function calcularParcelasRestantesNoMes(
     parcelasTotal?: number;
   },
   mesAlvoIndex: number,
-  anoAlvo: number
+  anoAlvo: number,
+  diaFechamento?: number
 ): number {
-  const { ano: anoCompra, mesIndex: mesCompra } = extrairAnoMes(compra.data);
+  const { ano: anoCompra, mesIndex: mesCompra, dia } = extrairAnoMes(compra.data);
   const totalParcelas = Math.max(1, compra.parcelasTotal || 1);
   const parcelaOriginal = Math.max(1, compra.parcelaAtual || 1);
+  const deslocamento = calcularDeslocamentoFechamento(dia, diaFechamento);
 
-  const mesesAtePrimeira = anoCompra * 12 + mesCompra - (parcelaOriginal - 1);
+  const mesesAtePrimeira = anoCompra * 12 + mesCompra + deslocamento - (parcelaOriginal - 1);
   const mesesAlvo = anoAlvo * 12 + mesAlvoIndex;
   const diffDesdePrimeira = mesesAlvo - mesesAtePrimeira;
 
