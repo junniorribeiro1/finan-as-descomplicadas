@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { AppShell } from "@/components/app/AppShell";
 import { cn } from "@/lib/utils";
 import { brl } from "@/lib/mock-data";
-import { usePeriodoAtivo } from "@/lib/periodo";
+import { usePeriodoAtivo, NOMES_MESES } from "@/lib/periodo";
 import {
   ChevronDown,
   Plus,
@@ -131,6 +131,8 @@ function GastosFixos() {
   // Form states para NOVO Gasto
   const [nome, setNome] = useState("");
   const [valor, setValor] = useState("");
+  const [mesInicioNovo, setMesInicioNovo] = useState<number>(periodo.mesIndex);
+  const [anoInicioNovo, setAnoInicioNovo] = useState<number>(periodo.ano);
   const [diaVenc, setDiaVenc] = useState("5");
   const [statusGasto, setStatusGasto] = useState<"Pendente" | "Pago">("Pendente");
   const [categoria, setCategoria] = useState("Moradia");
@@ -139,6 +141,12 @@ function GastosFixos() {
   const [ativo, setAtivo] = useState(true);
   const [valorVariavel, setValorVariavel] = useState(false);
   const [observacao, setObservacao] = useState("");
+
+  // Sincroniza o mês/ano de início do formulário quando o período ativo muda
+  useEffect(() => {
+    setMesInicioNovo(periodo.mesIndex);
+    setAnoInicioNovo(periodo.ano);
+  }, [periodo.mesIndex, periodo.ano]);
 
   // Modal de EDIÇÃO
   const [gastoEditando, setGastoEditando] = useState<GastoFixoItem | null>(null);
@@ -423,13 +431,15 @@ function GastosFixos() {
     const usaCartao = statusGasto === "Pago" && formaPagamento === "Cartão de Crédito";
 
     const diaParsed = Math.min(31, Math.max(1, parseInt(diaVenc) || 5));
+    const chaveInicioNovo = chaveMesAno(anoInicioNovo, mesInicioNovo);
+    const dataInicioISO = new Date(anoInicioNovo, mesInicioNovo, 1, 12, 0, 0).toISOString();
     const valoresMensaisIniciais: Record<string, number> = valorVariavel
-      ? { [chavePeriodoAtivo]: parsedValor }
+      ? { [chaveInicioNovo]: parsedValor }
       : {};
     const pagamentosMensaisIniciais: Record<string, PagamentoMensalGastoFixo> =
       valorVariavel && statusGasto === "Pago"
         ? {
-            [chavePeriodoAtivo]: {
+            [chaveInicioNovo]: {
               status: "Pago",
               formaPagamento: formaPagamentoFinal,
               ...(usaCartao && cartaoId ? { cartaoId } : {}),
@@ -458,7 +468,7 @@ function GastosFixos() {
       valoresMensais: valoresMensaisIniciais,
       pagamentosMensais: pagamentosMensaisIniciais,
       cartaoId: usaCartao ? cartaoId : undefined,
-      created_at: new Date().toISOString(),
+      created_at: dataInicioISO,
     };
 
     setGastos((prev) => [...prev, novoGastoTemp].sort((a, b) => a.diaVenc - b.diaVenc));
@@ -522,6 +532,7 @@ function GastosFixos() {
             observacao: observacaoSerializada,
             cartao_id: usaCartao ? cartaoId : null,
             compra_cartao_id: compraCartaoIdGerada,
+            created_at: dataInicioISO,
           })
           .select()
           .single();
@@ -1519,6 +1530,49 @@ function GastosFixos() {
                     onChange={(e) => setValor(e.target.value)}
                     className="w-full bg-transparent text-white font-medium outline-none placeholder:text-stone-500"
                   />
+                </div>
+              </div>
+
+              {/* Mês e Ano de início do custo fixo */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                    Mês
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={mesInicioNovo}
+                      onChange={(e) => setMesInicioNovo(Number(e.target.value))}
+                      className="w-full appearance-none rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 pr-8 text-xs text-white outline-none cursor-pointer"
+                    >
+                      {NOMES_MESES.map((m, idx) => (
+                        <option key={m} value={idx} className="bg-[#1e1e1e]">
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                    Ano
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={anoInicioNovo}
+                      onChange={(e) => setAnoInicioNovo(Number(e.target.value))}
+                      className="w-full appearance-none rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 pr-8 text-xs text-white outline-none cursor-pointer"
+                    >
+                      {[2024, 2025, 2026, 2027, 2028].map((y) => (
+                        <option key={y} value={y} className="bg-[#1e1e1e]">
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+                  </div>
                 </div>
               </div>
 

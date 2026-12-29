@@ -801,8 +801,8 @@ export function AppShell({
                 </div>
               )}
 
-              {/* Dropdown Este mês */}
-              <div className="relative shrink-0 hidden sm:block">
+              {/* Dropdown Este mês (Desktop/Tablet >= md) */}
+              <div className="relative shrink-0 hidden md:block">
                 <select
                   value={mes}
                   onChange={(e) => setPeriodoAtivo(e.target.value, ano)}
@@ -904,6 +904,52 @@ export function AppShell({
                 </span>
                 <ChevronDown className="h-3.5 w-3.5 text-stone-400" />
               </Link>
+            </div>
+          </div>
+
+          {/* Barra Mobile/Telas Menores: Seletor de Mês e Ano para visualizar entradas e saídas */}
+          <div className="flex md:hidden items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-2 bg-[#0d0d0d]/95">
+            <span className="text-[11px] font-semibold text-stone-400 shrink-0">Período:</span>
+            <div className="flex items-center gap-2 flex-1 justify-end">
+              <div className="relative flex-1 max-w-[165px]">
+                <select
+                  aria-label="Selecionar mês"
+                  value={mes}
+                  onChange={(e) => setPeriodoAtivo(e.target.value, ano)}
+                  className="w-full appearance-none rounded-full bg-[#181818] border border-white/[0.1] px-3 py-1.5 pr-7 text-xs font-medium text-white outline-none cursor-pointer"
+                >
+                  <option value="Este mês" className="bg-[#181818]">Este mês</option>
+                  <option value="Janeiro" className="bg-[#181818]">Janeiro</option>
+                  <option value="Fevereiro" className="bg-[#181818]">Fevereiro</option>
+                  <option value="Março" className="bg-[#181818]">Março</option>
+                  <option value="Abril" className="bg-[#181818]">Abril</option>
+                  <option value="Maio" className="bg-[#181818]">Maio</option>
+                  <option value="Junho" className="bg-[#181818]">Junho</option>
+                  <option value="Julho" className="bg-[#181818]">Julho</option>
+                  <option value="Agosto" className="bg-[#181818]">Agosto</option>
+                  <option value="Setembro" className="bg-[#181818]">Setembro</option>
+                  <option value="Outubro" className="bg-[#181818]">Outubro</option>
+                  <option value="Novembro" className="bg-[#181818]">Novembro</option>
+                  <option value="Dezembro" className="bg-[#181818]">Dezembro</option>
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+              </div>
+
+              <div className="relative w-[92px] shrink-0">
+                <select
+                  aria-label="Selecionar ano"
+                  value={ano}
+                  onChange={(e) => setPeriodoAtivo(mes, e.target.value)}
+                  className="w-full appearance-none rounded-full bg-[#181818] border border-white/[0.1] px-3 py-1.5 pr-7 text-xs font-medium text-white outline-none cursor-pointer"
+                >
+                  <option value="2028" className="bg-[#181818]">2028</option>
+                  <option value="2027" className="bg-[#181818]">2027</option>
+                  <option value="2026" className="bg-[#181818]">2026</option>
+                  <option value="2025" className="bg-[#181818]">2025</option>
+                  <option value="2024" className="bg-[#181818]">2024</option>
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+              </div>
             </div>
           </div>
         </header>
