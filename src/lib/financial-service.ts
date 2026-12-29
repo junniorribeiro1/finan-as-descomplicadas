@@ -19,6 +19,12 @@ export interface RecebimentoItem {
   created_at?: string;
 }
 
+export interface PagamentoMensalGastoFixo {
+  status: "Pendente" | "Pago";
+  formaPagamento?: string;
+  cartaoId?: string;
+}
+
 export interface GastoFixoItem {
   id: string;
   user_id?: string;
@@ -33,6 +39,7 @@ export interface GastoFixoItem {
   observacao?: string | undefined;
   valorVariavel?: boolean;
   valoresMensais?: Record<string, number>;
+  pagamentosMensais?: Record<string, PagamentoMensalGastoFixo>;
   cartaoId?: string | undefined;
   compraCartaoId?: string | undefined;
   created_at?: string;
@@ -48,19 +55,21 @@ export function parseObservacaoGastoFixo(raw?: string | null): {
   observacaoLimpa: string;
   valorVariavel: boolean;
   valoresMensais: Record<string, number>;
+  pagamentosMensais: Record<string, PagamentoMensalGastoFixo>;
 } {
   if (!raw || typeof raw !== "string") {
-    return { observacaoLimpa: "", valorVariavel: false, valoresMensais: {} };
+    return { observacaoLimpa: "", valorVariavel: false, valoresMensais: {}, pagamentosMensais: {} };
   }
   const match = raw.match(OBS_META_REGEX);
   if (!match) {
-    return { observacaoLimpa: raw, valorVariavel: false, valoresMensais: {} };
+    return { observacaoLimpa: raw, valorVariavel: false, valoresMensais: {}, pagamentosMensais: {} };
   }
   const observacaoLimpa = raw.replace(OBS_META_REGEX, "").trimEnd();
   try {
     const parsed = JSON.parse(match[1] || "{}") as {
       v?: boolean;
       m?: Record<string, unknown>;
+      p?: Record<string, unknown>;
     };
     const valoresMensais: Record<string, number> = {};
     if (parsed.m && typeof parsed.m === "object") {
@@ -71,20 +80,42 @@ export function parseObservacaoGastoFixo(raw?: string | null): {
         }
       }
     }
+    const pagamentosMensais: Record<string, PagamentoMensalGastoFixo> = {};
+    if (parsed.p && typeof parsed.p === "object") {
+      for (const [k, val] of Object.entries(parsed.p)) {
+        if (/^\d{4}-\d{2}$/.test(k) && val && typeof val === "object") {
+          const obj = val as Record<string, unknown>;
+          const st = obj["status"] === "Pago" ? "Pago" : "Pendente";
+          const entry: PagamentoMensalGastoFixo = { status: st };
+          if (typeof obj["formaPagamento"] === "string" && obj["formaPagamento"]) {
+            entry.formaPagamento = obj["formaPagamento"];
+          }
+          if (typeof obj["cartaoId"] === "string" && obj["cartaoId"]) {
+            entry.cartaoId = obj["cartaoId"];
+          }
+          pagamentosMensais[k] = entry;
+        }
+      }
+    }
     return {
       observacaoLimpa,
-      valorVariavel: Boolean(parsed.v) || Object.keys(valoresMensais).length > 0,
+      valorVariavel:
+        Boolean(parsed.v) ||
+        Object.keys(valoresMensais).length > 0 ||
+        Object.keys(pagamentosMensais).length > 0,
       valoresMensais,
+      pagamentosMensais,
     };
   } catch {
-    return { observacaoLimpa, valorVariavel: false, valoresMensais: {} };
+    return { observacaoLimpa, valorVariavel: false, valoresMensais: {}, pagamentosMensais: {} };
   }
 }
 
 export function serializeObservacaoGastoFixo(
   observacaoLimpa?: string | null,
   valorVariavel?: boolean,
-  valoresMensais?: Record<string, number>
+  valoresMensais?: Record<string, number>,
+  pagamentosMensais?: Record<string, PagamentoMensalGastoFixo>
 ): string | null {
   const texto = (observacaoLimpa || "").replace(OBS_META_REGEX, "").trim();
   const mapaLimpo: Record<string, number> = {};
@@ -96,16 +127,102 @@ export function serializeObservacaoGastoFixo(
       }
     }
   }
-  const temMeta = Boolean(valorVariavel) || Object.keys(mapaLimpo).length > 0;
+  const pagLimpo: Record<string, PagamentoMensalGastoFixo> = {};
+  if (pagamentosMensais) {
+    for (const [k, val] of Object.entries(pagamentosMensais)) {
+      if (/^\d{4}-\d{2}$/.test(k) && val) {
+        const entry: PagamentoMensalGastoFixo = {
+          status: val.status === "Pago" ? "Pago" : "Pendente",
+        };
+        if (val.status === "Pago" && val.formaPagamento) {
+          entry.formaPagamento = val.formaPagamento;
+        }
+        if (val.status === "Pago" && val.cartaoId) {
+          entry.cartaoId = val.cartaoId;
+        }
+        pagLimpo[k] = entry;
+      }
+    }
+  }
+  const temMeta =
+    Boolean(valorVariavel) ||
+    Object.keys(mapaLimpo).length > 0 ||
+    Object.keys(pagLimpo).length > 0;
   if (!temMeta) {
     return texto || null;
   }
-  const metaStr = `<!--ORG_VM:${JSON.stringify({ v: Boolean(valorVariavel), m: mapaLimpo })}-->`;
+  const metaPayload: Record<string, unknown> = {
+    v: Boolean(valorVariavel),
+    m: mapaLimpo,
+  };
+  if (Object.keys(pagLimpo).length > 0) {
+    metaPayload["p"] = pagLimpo;
+  }
+  const metaStr = `<!--ORG_VM:${JSON.stringify(metaPayload)}-->`;
   return texto ? `${texto}\n${metaStr}` : metaStr;
 }
 
+export function obterStatusGastoFixoNoMes(
+  gasto: Pick<GastoFixoItem, "status" | "valorVariavel" | "pagamentosMensais">,
+  ano: number,
+  mesIndex: number
+): "Pendente" | "Pago" {
+  const chave = chaveMesAno(ano, mesIndex);
+  if (gasto.pagamentosMensais && Object.prototype.hasOwnProperty.call(gasto.pagamentosMensais, chave)) {
+    return gasto.pagamentosMensais[chave]?.status === "Pago" ? "Pago" : "Pendente";
+  }
+  // Para gastos fixos com regra de valor variável, o pagamento é exclusivo por mês:
+  // meses ainda não pagos aparecem sempre como "Pendente".
+  if (gasto.valorVariavel) {
+    return "Pendente";
+  }
+  return gasto.status === "Pago" ? "Pago" : "Pendente";
+}
+
+export function obterFormaPagamentoGastoFixoNoMes(
+  gasto: Pick<GastoFixoItem, "formaPagamento" | "valorVariavel" | "pagamentosMensais">,
+  ano: number,
+  mesIndex: number
+): string {
+  const chave = chaveMesAno(ano, mesIndex);
+  if (gasto.pagamentosMensais && Object.prototype.hasOwnProperty.call(gasto.pagamentosMensais, chave)) {
+    return gasto.pagamentosMensais[chave]?.formaPagamento || "A definir";
+  }
+  if (gasto.valorVariavel) {
+    return "A definir";
+  }
+  return gasto.formaPagamento || "A definir";
+}
+
+export function obterCartaoIdGastoFixoNoMes(
+  gasto: Pick<GastoFixoItem, "cartaoId" | "valorVariavel" | "pagamentosMensais">,
+  ano: number,
+  mesIndex: number
+): string | undefined {
+  const chave = chaveMesAno(ano, mesIndex);
+  if (gasto.pagamentosMensais && Object.prototype.hasOwnProperty.call(gasto.pagamentosMensais, chave)) {
+    return gasto.pagamentosMensais[chave]?.cartaoId;
+  }
+  if (gasto.valorVariavel) {
+    return undefined;
+  }
+  return gasto.cartaoId;
+}
+
+export function gastoFixoTemValorDefinidoNoMes(
+  gasto: Pick<GastoFixoItem, "valorVariavel" | "valoresMensais">,
+  ano: number,
+  mesIndex: number
+): boolean {
+  if (!gasto.valorVariavel) return true;
+  const chave = chaveMesAno(ano, mesIndex);
+  return Boolean(
+    gasto.valoresMensais && Object.prototype.hasOwnProperty.call(gasto.valoresMensais, chave)
+  );
+}
+
 export function obterValorGastoFixoNoMes(
-  gasto: Pick<GastoFixoItem, "valor" | "valoresMensais">,
+  gasto: Pick<GastoFixoItem, "valor" | "valorVariavel" | "valoresMensais">,
   ano: number,
   mesIndex: number
 ): number {
@@ -114,7 +231,59 @@ export function obterValorGastoFixoNoMes(
     const val = Number(gasto.valoresMensais[chave]);
     if (Number.isFinite(val)) return val;
   }
+  // Se a despesa fixa for de valor variável entre meses, meses ainda não preenchidos ficam em 0
+  // para não replicar o valor de um mês para os outros meses.
+  if (gasto.valorVariavel) {
+    return 0;
+  }
   return Number(gasto.valor) || 0;
+}
+
+/**
+ * Verifica se um gasto fixo já estava cadastrado/vigente no mês/ano informado.
+ * Valores fixos passam a valer a partir do mês/ano de cadastro (created_at), sem retroagir para períodos anteriores.
+ */
+export function gastoFixoVigenteNoMes(
+  gasto: Pick<GastoFixoItem, "created_at" | "valoresMensais">,
+  ano: number,
+  mesIndex: number
+): boolean {
+  const chave = chaveMesAno(ano, mesIndex);
+  // Se o usuário definiu explicitamente um valor para este mês, considera vigente
+  if (gasto.valoresMensais && Object.prototype.hasOwnProperty.call(gasto.valoresMensais, chave)) {
+    return true;
+  }
+  if (!gasto.created_at) return true;
+  const dt = new Date(gasto.created_at);
+  if (Number.isNaN(dt.getTime())) {
+    const p = extrairAnoMes(gasto.created_at);
+    return ano * 12 + mesIndex >= p.ano * 12 + p.mesIndex;
+  }
+  const anoCriacao = dt.getFullYear();
+  const mesCriacao = dt.getMonth();
+  return ano * 12 + mesIndex >= anoCriacao * 12 + mesCriacao;
+}
+
+/**
+ * Verifica se um gasto fixo está vigente para uma data específica (usado na visão semanal).
+ * Não retroage para datas anteriores ao dia em que o gasto foi cadastrado no sistema.
+ */
+export function gastoFixoVigenteNaData(
+  gasto: Pick<GastoFixoItem, "created_at" | "valoresMensais">,
+  dataOcorrencia: Date
+): boolean {
+  const ano = dataOcorrencia.getFullYear();
+  const mesIndex = dataOcorrencia.getMonth();
+  const chave = chaveMesAno(ano, mesIndex);
+  if (gasto.valoresMensais && Object.prototype.hasOwnProperty.call(gasto.valoresMensais, chave)) {
+    return true;
+  }
+  if (!gasto.created_at) return true;
+  const dt = new Date(gasto.created_at);
+  if (Number.isNaN(dt.getTime())) return gastoFixoVigenteNoMes(gasto, ano, mesIndex);
+  const inicioDiaCriacao = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), 0, 0, 0, 0);
+  const fimDiaOcorrencia = new Date(ano, mesIndex, dataOcorrencia.getDate(), 23, 59, 59, 999);
+  return fimDiaOcorrencia.getTime() >= inicioDiaCriacao.getTime();
 }
 
 export interface GastoVariavelItem {
@@ -328,12 +497,15 @@ export function calcularResumoFinanceiro(
   });
   const totalReceitas = recMes.reduce((acc, curr) => acc + (Number(curr.valor) || 0), 0);
 
-  // Gastos fixos ativos (recorrentes mensalmente, respeitando variações de valor por mês)
+  // Gastos fixos ativos e vigentes no mês/ano selecionado (não retroativos à data de cadastro)
   const gastosFixosAtivos = fixosBase
-    .filter((g) => g.ativo)
+    .filter((g) => g.ativo && gastoFixoVigenteNoMes(g, anoAlvo, mesAlvo))
     .map((g) => ({
       ...g,
       valor: obterValorGastoFixoNoMes(g, anoAlvo, mesAlvo),
+      status: obterStatusGastoFixoNoMes(g, anoAlvo, mesAlvo),
+      formaPagamento: obterFormaPagamentoGastoFixoNoMes(g, anoAlvo, mesAlvo),
+      cartaoId: obterCartaoIdGastoFixoNoMes(g, anoAlvo, mesAlvo),
     }));
   // Se for pago no cartão de crédito E já estiver vinculado à compras_cartao, evita duplicidade com a fatura
   const gastosFixosSemCartao = gastosFixosAtivos.filter(
@@ -485,6 +657,7 @@ export function calcularResumoFinanceiro(
   );
   fixosAtivosRawSemCartao.forEach((g) => {
     for (let m = 0; m < 12; m++) {
+      if (!gastoFixoVigenteNoMes(g, anoAlvo, m)) continue;
       mesFixos[m] = (mesFixos[m] || 0) + obterValorGastoFixoNoMes(g, anoAlvo, m);
     }
   });
@@ -560,6 +733,279 @@ export function calcularResumoFinanceiro(
   };
 }
 
+export type GranularidadeEvolucao = "semanal" | "mensal" | "anual";
+
+/**
+ * Calcula a evolução financeira por granularidade (semanal, mensal ou anual) entre duas datas.
+ */
+export function calcularEvolucaoPorPeriodo(params: {
+  recebimentos: RecebimentoItem[];
+  gastosFixos: GastoFixoItem[];
+  gastosVariaveis: GastoVariavelItem[];
+  comprasCartao?: CompraCartaoItem[];
+  cartoes?: CartaoItem[];
+  granularidade: GranularidadeEvolucao;
+  dataInicio: string; // YYYY-MM-DD
+  dataFim: string; // YYYY-MM-DD
+  tipoConta?: "pessoal" | "empresa" | "todos";
+}): RelatorioEvolucaoPeriodo {
+  const {
+    recebimentos,
+    gastosFixos,
+    gastosVariaveis,
+    comprasCartao = [],
+    cartoes = [],
+    granularidade,
+    tipoConta = "todos",
+  } = params;
+
+  const pIni = extrairAnoMes(params.dataInicio);
+  const pFim = extrairAnoMes(params.dataFim);
+
+  if (granularidade === "mensal") {
+    return calcularEvolucaoMensalPorPeriodo({
+      recebimentos,
+      gastosFixos,
+      gastosVariaveis,
+      comprasCartao,
+      cartoes,
+      inicio: { ano: pIni.ano, mesIndex: pIni.mesIndex },
+      fim: { ano: pFim.ano, mesIndex: pFim.mesIndex },
+      tipoConta,
+    });
+  }
+
+  if (granularidade === "anual") {
+    let anoIni = pIni.ano;
+    let anoFim = pFim.ano;
+    if (anoFim < anoIni) [anoIni, anoFim] = [anoFim, anoIni];
+    if (anoFim - anoIni > 9) anoIni = anoFim - 9;
+
+    const mensalCompleto = calcularEvolucaoMensalPorPeriodo({
+      recebimentos,
+      gastosFixos,
+      gastosVariaveis,
+      comprasCartao,
+      cartoes,
+      inicio: { ano: anoIni, mesIndex: 0 },
+      fim: { ano: anoFim, mesIndex: 11 },
+      tipoConta,
+    });
+
+    const porAno: Record<number, EvolucaoMensalItem> = {};
+    for (let y = anoIni; y <= anoFim; y++) {
+      porAno[y] = {
+        chave: String(y),
+        mesIndex: 0,
+        ano: y,
+        rotulo: String(y),
+        rotuloCompleto: `Ano de ${y}`,
+        receitas: 0,
+        gastosFixos: 0,
+        gastosVariaveis: 0,
+        faturaCartao: 0,
+        totalDespesas: 0,
+        saldo: 0,
+      };
+    }
+
+    for (const m of mensalCompleto.meses) {
+      const bucket = porAno[m.ano];
+      if (!bucket) continue;
+      bucket.receitas += m.receitas;
+      bucket.gastosFixos += m.gastosFixos;
+      bucket.gastosVariaveis += m.gastosVariaveis;
+      bucket.faturaCartao += m.faturaCartao;
+      bucket.totalDespesas += m.totalDespesas;
+      bucket.saldo += m.saldo;
+    }
+
+    const itens = Object.values(porAno).sort((a, b) => a.ano - b.ano);
+    const totalReceitas = itens.reduce((a, i) => a + i.receitas, 0);
+    const totalGastosFixos = itens.reduce((a, i) => a + i.gastosFixos, 0);
+    const totalGastosVariaveis = itens.reduce((a, i) => a + i.gastosVariaveis, 0);
+    const totalFaturaCartao = itens.reduce((a, i) => a + i.faturaCartao, 0);
+    const totalDespesas = itens.reduce((a, i) => a + i.totalDespesas, 0);
+    const saldoAcumulado = totalReceitas - totalDespesas;
+    const qtd = Math.max(1, itens.length);
+
+    return {
+      meses: itens,
+      totalReceitas,
+      totalGastosFixos,
+      totalGastosVariaveis,
+      totalFaturaCartao,
+      totalDespesas,
+      saldoAcumulado,
+      mediaReceitas: totalReceitas / qtd,
+      mediaDespesas: totalDespesas / qtd,
+      taxaPoupancaPct: totalReceitas > 0 ? Math.round((saldoAcumulado / totalReceitas) * 100) : 0,
+    };
+  }
+
+  // Granularidade SEMANAL (blocos de 7 dias dentro do período selecionado)
+  let dStart = new Date(pIni.ano, pIni.mesIndex, pIni.dia, 0, 0, 0, 0);
+  let dEnd = new Date(pFim.ano, pFim.mesIndex, pFim.dia, 23, 59, 59, 999);
+  if (dEnd.getTime() < dStart.getTime()) {
+    const tmp = dStart;
+    dStart = new Date(dEnd.getFullYear(), dEnd.getMonth(), dEnd.getDate(), 0, 0, 0, 0);
+    dEnd = new Date(tmp.getFullYear(), tmp.getMonth(), tmp.getDate(), 23, 59, 59, 999);
+  }
+  // Limite de segurança de até 26 semanas (~6 meses) no modo semanal
+  const maxMs = 26 * 7 * 24 * 60 * 60 * 1000;
+  if (dEnd.getTime() - dStart.getTime() > maxMs) {
+    dStart = new Date(dEnd.getTime() - maxMs);
+    dStart.setHours(0, 0, 0, 0);
+  }
+
+  const filtroConta = tipoConta === "todos" ? undefined : tipoConta;
+  const fechamentoPorCartao: Record<string, number> = {};
+  for (const c of cartoes) {
+    if (c.id && typeof c.diaFechamento === "number") {
+      fechamentoPorCartao[c.id] = c.diaFechamento;
+    }
+  }
+
+  const recConta = filtroConta
+    ? recebimentos.filter((r) => (r.tipoConta || "pessoal") === filtroConta)
+    : recebimentos;
+  const fixosAtivos = (
+    filtroConta
+      ? gastosFixos.filter((g) => (g.tipoConta || "pessoal") === filtroConta)
+      : gastosFixos
+  ).filter((g) => g.ativo && !(g.formaPagamento === "Cartão de Crédito" && g.compraCartaoId));
+  const varConta = filtroConta
+    ? gastosVariaveis.filter((v) => (v.tipoConta || "pessoal") === filtroConta)
+    : gastosVariaveis;
+  const cartaoConta = filtroConta
+    ? comprasCartao.filter((c) => (c.tipoConta || "pessoal") === filtroConta)
+    : comprasCartao;
+
+  const comprasCartaoIds = new Set(cartaoConta.map((c) => c.id));
+  const fmtDiaMes = (d: Date) =>
+    `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+
+  // Monta os intervalos semanais
+  const semanas: {
+    start: Date;
+    end: Date;
+    item: EvolucaoMensalItem;
+  }[] = [];
+
+  let cursor = new Date(dStart.getTime());
+  let idxSem = 1;
+  while (cursor.getTime() <= dEnd.getTime()) {
+    const semStart = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), 0, 0, 0, 0);
+    const semEndRaw = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 6, 23, 59, 59, 999);
+    const semEnd = semEndRaw.getTime() > dEnd.getTime() ? new Date(dEnd.getTime()) : semEndRaw;
+
+    semanas.push({
+      start: semStart,
+      end: semEnd,
+      item: {
+        chave: `sem-${idxSem}-${semStart.toISOString().slice(0, 10)}`,
+        mesIndex: semStart.getMonth(),
+        ano: semStart.getFullYear(),
+        rotulo: `${fmtDiaMes(semStart)}`,
+        rotuloCompleto: `Semana ${idxSem} (${fmtDiaMes(semStart)} a ${fmtDiaMes(semEnd)})`,
+        receitas: 0,
+        gastosFixos: 0,
+        gastosVariaveis: 0,
+        faturaCartao: 0,
+        totalDespesas: 0,
+        saldo: 0,
+      },
+    });
+
+    cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 7, 0, 0, 0, 0);
+    idxSem++;
+  }
+
+  const alocarEmSemana = (
+    dt: Date,
+    campo: "receitas" | "gastosFixos" | "gastosVariaveis" | "faturaCartao",
+    valor: number
+  ) => {
+    const t = dt.getTime();
+    if (t < dStart.getTime() || t > dEnd.getTime()) return;
+    for (const s of semanas) {
+      if (t >= s.start.getTime() && t <= s.end.getTime()) {
+        s.item[campo] += valor;
+        break;
+      }
+    }
+  };
+
+  // Receitas
+  for (const r of recConta) {
+    const d = extrairAnoMes(r.data);
+    alocarEmSemana(new Date(d.ano, d.mesIndex, d.dia, 12), "receitas", Number(r.valor) || 0);
+  }
+
+  // Variáveis (sem duplicar cartão)
+  for (const v of varConta) {
+    if (v.formaPagamento === "Cartão de Crédito") {
+      if (v.compraCartaoId && comprasCartaoIds.has(v.compraCartaoId)) continue;
+      if (cartaoConta.some((c) => c.gastoOrigemId === v.id)) continue;
+    }
+    const d = extrairAnoMes(v.data);
+    alocarEmSemana(new Date(d.ano, d.mesIndex, d.dia, 12), "gastosVariaveis", Number(v.valor) || 0);
+  }
+
+  // Meses cobertos pelo intervalo para projetar fixos e cartão
+  const startMonthTotal = dStart.getFullYear() * 12 + dStart.getMonth();
+  const endMonthTotal = dEnd.getFullYear() * 12 + dEnd.getMonth();
+  for (let mt = startMonthTotal; mt <= endMonthTotal; mt++) {
+    const ano = Math.floor(mt / 12);
+    const mesIndex = mt % 12;
+    const ultimoDiaMes = new Date(ano, mesIndex + 1, 0).getDate();
+
+    for (const g of fixosAtivos) {
+      const dia = Math.min(ultimoDiaMes, Math.max(1, g.diaVenc || 5));
+      const dataVenc = new Date(ano, mesIndex, dia, 12);
+      if (!gastoFixoVigenteNaData(g, dataVenc)) continue;
+      const val = obterValorGastoFixoNoMes(g, ano, mesIndex);
+      alocarEmSemana(dataVenc, "gastosFixos", val);
+    }
+
+    for (const cp of cartaoConta) {
+      const proj = projetarCompraParaMes(cp, mesIndex, ano, fechamentoPorCartao[cp.cartaoId]);
+      if (proj) {
+        const dOrig = extrairAnoMes(cp.data);
+        const dia = Math.min(ultimoDiaMes, Math.max(1, dOrig.dia || 1));
+        alocarEmSemana(new Date(ano, mesIndex, dia, 12), "faturaCartao", Number(proj.valor) || 0);
+      }
+    }
+  }
+
+  const itens = semanas.map((s) => {
+    s.item.totalDespesas = s.item.gastosFixos + s.item.gastosVariaveis + s.item.faturaCartao;
+    s.item.saldo = s.item.receitas - s.item.totalDespesas;
+    return s.item;
+  });
+
+  const totalReceitas = itens.reduce((a, i) => a + i.receitas, 0);
+  const totalGastosFixos = itens.reduce((a, i) => a + i.gastosFixos, 0);
+  const totalGastosVariaveis = itens.reduce((a, i) => a + i.gastosVariaveis, 0);
+  const totalFaturaCartao = itens.reduce((a, i) => a + i.faturaCartao, 0);
+  const totalDespesas = itens.reduce((a, i) => a + i.totalDespesas, 0);
+  const saldoAcumulado = totalReceitas - totalDespesas;
+  const qtd = Math.max(1, itens.length);
+
+  return {
+    meses: itens,
+    totalReceitas,
+    totalGastosFixos,
+    totalGastosVariaveis,
+    totalFaturaCartao,
+    totalDespesas,
+    saldoAcumulado,
+    mediaReceitas: totalReceitas / qtd,
+    mediaDespesas: totalDespesas / qtd,
+    taxaPoupancaPct: totalReceitas > 0 ? Math.round((saldoAcumulado / totalReceitas) * 100) : 0,
+  };
+}
+
 /**
  * Calcula a evolução financeira mês a mês entre duas datas (mês/ano início até mês/ano fim),
  * usada no Relatório de Evolução Mensal (tanto para o Cliente quanto para o Administrador Geral).
@@ -632,10 +1078,9 @@ export function calcularEvolucaoMensalPorPeriodo(params: {
       })
       .reduce((acc, r) => acc + (Number(r.valor) || 0), 0);
 
-    const fixos = fixosAtivos.reduce(
-      (acc, g) => acc + obterValorGastoFixoNoMes(g, ano, mesIndex),
-      0
-    );
+    const fixos = fixosAtivos
+      .filter((g) => gastoFixoVigenteNoMes(g, ano, mesIndex))
+      .reduce((acc, g) => acc + obterValorGastoFixoNoMes(g, ano, mesIndex), 0);
 
     const variaveis = varConta
       .filter((v) => {
@@ -791,6 +1236,7 @@ export async function carregarDadosFinanceirosUsuario(userId: string) {
         observacao: parsedObs.observacaoLimpa || undefined,
         valorVariavel: parsedObs.valorVariavel,
         valoresMensais: parsedObs.valoresMensais,
+        pagamentosMensais: parsedObs.pagamentosMensais,
         cartaoId: f.cartao_id || undefined,
         compraCartaoId: f.compra_cartao_id || undefined,
         created_at: f.created_at,

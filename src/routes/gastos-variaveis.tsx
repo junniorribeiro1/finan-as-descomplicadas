@@ -178,6 +178,12 @@ function GastosVariaveis() {
   const [editCartaoId, setEditCartaoId] = useState("");
   const [editParcelasTotal, setEditParcelasTotal] = useState("1");
 
+  // Modal de confirmação de pagamento (ao mudar Pendente -> Pago na lista)
+  const [gastoConfirmandoPagamento, setGastoConfirmandoPagamento] = useState<GastoVariavelItem | null>(null);
+  const [formaPagamentoConfirmar, setFormaPagamentoConfirmar] = useState("PIX");
+  const [cartaoConfirmarId, setCartaoConfirmarId] = useState("");
+  const [parcelasConfirmar, setParcelasConfirmar] = useState("1");
+
   // Cartões de crédito do usuário
   const [cartoes, setCartoes] = useState<CartaoItem[]>([]);
 
@@ -426,7 +432,10 @@ function GastosVariaveis() {
       return;
     }
 
-    if (formaPagamento === "Cartão de Crédito") {
+    const usaCartao = statusGasto === "Pago" && formaPagamento === "Cartão de Crédito";
+    const formaPagamentoFinal = statusGasto === "Pago" ? formaPagamento : "A definir";
+
+    if (usaCartao) {
       if (cartoesDisponiveis.length === 0) {
         toast.error("Cadastre um cartão de crédito na aba Cartões de Crédito antes de vincular.");
         return;
@@ -437,8 +446,7 @@ function GastosVariaveis() {
       }
     }
 
-    const parcelasNum =
-      formaPagamento === "Cartão de Crédito" ? Math.max(1, parseInt(parcelasTotal) || 1) : 1;
+    const parcelasNum = usaCartao ? Math.max(1, parseInt(parcelasTotal) || 1) : 1;
     const valorParcela = Number((parsedValor / parcelasNum).toFixed(2));
     const dataFinal = parseDataParaISO(data.trim() || hoje);
 
@@ -450,9 +458,9 @@ function GastosVariaveis() {
       data: dataFinal,
       status: statusGasto,
       categoria,
-      formaPagamento,
+      formaPagamento: formaPagamentoFinal,
       tipoConta,
-      cartaoId: formaPagamento === "Cartão de Crédito" ? cartaoId : undefined,
+      cartaoId: usaCartao ? cartaoId : undefined,
       parcelasTotal: parcelasNum,
     };
 
@@ -465,8 +473,8 @@ function GastosVariaveis() {
       if (user?.id) {
         let compraCartaoIdGerada: string | null = null;
 
-        // Se for cartão de crédito, insere primeiro em compras_cartao
-        if (formaPagamento === "Cartão de Crédito" && cartaoId) {
+        // Se for pago no cartão de crédito, insere primeiro em compras_cartao
+        if (usaCartao && cartaoId) {
           const { data: compraInserida, error: errCompra } = await supabase
             .from("compras_cartao")
             .insert({
@@ -512,7 +520,7 @@ function GastosVariaveis() {
             categoria: novoGastoTemp.categoria,
             forma_pagamento: novoGastoTemp.formaPagamento,
             tipo_conta: tipoConta,
-            cartao_id: formaPagamento === "Cartão de Crédito" ? cartaoId : null,
+            cartao_id: usaCartao ? cartaoId : null,
             parcelas_total: parcelasNum,
             compra_cartao_id: compraCartaoIdGerada,
           })
@@ -568,11 +576,24 @@ function GastosVariaveis() {
     }
   };
 
-  // Alternar Status (Pago / Pendente)
+  // Alternar Status (Pago / Pendente) — ao mudar Pendente -> Pago solicita forma de pagamento
   const alternarStatus = async (id: string) => {
     const itemAtual = gastos.find((g) => g.id === id);
     if (!itemAtual) return;
-    const novoStatus: "Pago" | "Pendente" = itemAtual.status === "Pago" ? "Pendente" : "Pago";
+
+    if (itemAtual.status === "Pendente") {
+      setGastoConfirmandoPagamento(itemAtual);
+      const formaInicial =
+        itemAtual.formaPagamento && itemAtual.formaPagamento !== "A definir"
+          ? itemAtual.formaPagamento
+          : "PIX";
+      setFormaPagamentoConfirmar(formaInicial);
+      setCartaoConfirmarId(itemAtual.cartaoId || cartoesDisponiveis[0]?.id || "");
+      setParcelasConfirmar(String(itemAtual.parcelasTotal || 1));
+      return;
+    }
+
+    const novoStatus: "Pago" | "Pendente" = "Pendente";
 
     setGastos((prev) =>
       prev.map((g) => (g.id === id ? { ...g, status: novoStatus } : g))
@@ -590,6 +611,79 @@ function GastosVariaveis() {
       toast.success(`Gasto alterado para ${novoStatus}!`);
     } catch {
       toast.error("Erro ao atualizar status.");
+    }
+  };
+
+  // Confirmar pagamento escolhendo a forma de pagamento
+  const confirmarPagamentoGasto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gastoConfirmandoPagamento) return;
+    const item = gastoConfirmandoPagamento;
+    const usaCartao = formaPagamentoConfirmar === "Cartão de Crédito";
+
+    if (usaCartao && !cartaoConfirmarId) {
+      toast.error("Selecione o cartão utilizado para o pagamento.");
+      return;
+    }
+
+    const parcelasNum = usaCartao ? Math.max(1, parseInt(parcelasConfirmar) || 1) : 1;
+    const valorParcela = Number((item.valor / parcelasNum).toFixed(2));
+
+    setGastos((prev) =>
+      prev.map((g) =>
+        g.id === item.id
+          ? {
+              ...g,
+              status: "Pago",
+              formaPagamento: formaPagamentoConfirmar,
+              cartaoId: usaCartao ? cartaoConfirmarId : undefined,
+              parcelasTotal: parcelasNum,
+            }
+          : g
+      )
+    );
+    setGastoConfirmandoPagamento(null);
+
+    try {
+      if (user?.id && !item.id.startsWith("temp-")) {
+        let compraIdFinal = item.compraCartaoId;
+        if (usaCartao && cartaoConfirmarId && !compraIdFinal) {
+          const { data: novaComp } = await supabase
+            .from("compras_cartao")
+            .insert({
+              user_id: user.id,
+              cartao_id: cartaoConfirmarId,
+              descricao: item.descricao,
+              categoria: item.categoria,
+              valor: valorParcela,
+              data: item.data,
+              parcela_atual: 1,
+              parcelas_total: parcelasNum,
+              tipo_conta: tipoConta,
+              gasto_origem_id: item.id,
+              origem_tipo: "gasto_variavel",
+            })
+            .select()
+            .single();
+          if (novaComp) compraIdFinal = novaComp.id;
+        }
+
+        await supabase
+          .from("gastos_variaveis")
+          .update({
+            status: "Pago",
+            forma_pagamento: formaPagamentoConfirmar,
+            cartao_id: usaCartao ? cartaoConfirmarId : null,
+            parcelas_total: parcelasNum,
+            compra_cartao_id: compraIdFinal || null,
+          })
+          .eq("id", item.id)
+          .eq("user_id", user.id);
+      }
+      notificarAtualizacaoFinanceira();
+      toast.success(`Gasto pago via ${formaPagamentoConfirmar}!`);
+    } catch {
+      toast.error("Erro ao confirmar pagamento.");
     }
   };
 
@@ -621,7 +715,10 @@ function GastosVariaveis() {
       return;
     }
 
-    if (editFormaPagamento === "Cartão de Crédito") {
+    const editUsaCartao = editStatus === "Pago" && editFormaPagamento === "Cartão de Crédito";
+    const editFormaFinal = editStatus === "Pago" ? editFormaPagamento : "A definir";
+
+    if (editUsaCartao) {
       if (cartoesDisponiveis.length === 0) {
         toast.error("Cadastre um cartão de crédito primeiro.");
         return;
@@ -632,8 +729,7 @@ function GastosVariaveis() {
       }
     }
 
-    const editParcelasNum =
-      editFormaPagamento === "Cartão de Crédito" ? Math.max(1, parseInt(editParcelasTotal) || 1) : 1;
+    const editParcelasNum = editUsaCartao ? Math.max(1, parseInt(editParcelasTotal) || 1) : 1;
     const editValorParcela = Number((valNum / editParcelasNum).toFixed(2));
 
     const atualizado: GastoVariavelItem = {
@@ -643,8 +739,8 @@ function GastosVariaveis() {
       data: parseDataParaISO(editData.trim() || hoje),
       status: editStatus,
       categoria: editCategoria,
-      formaPagamento: editFormaPagamento,
-      cartaoId: editFormaPagamento === "Cartão de Crédito" ? editCartaoId : undefined,
+      formaPagamento: editFormaFinal,
+      cartaoId: editUsaCartao ? editCartaoId : undefined,
       parcelasTotal: editParcelasNum,
     };
 
@@ -657,8 +753,8 @@ function GastosVariaveis() {
       if (user?.id && !gastoEditando.id.startsWith("temp-")) {
         let compraIdFinal = gastoEditando.compraCartaoId;
 
-        // Se a forma agora é cartão de crédito
-        if (editFormaPagamento === "Cartão de Crédito" && editCartaoId) {
+        // Se a forma agora é cartão de crédito e status é Pago
+        if (editUsaCartao && editCartaoId) {
           if (compraIdFinal) {
             // Atualiza registro existente em compras_cartao
             await supabase
@@ -716,7 +812,7 @@ function GastosVariaveis() {
             status: atualizado.status,
             categoria: atualizado.categoria,
             forma_pagamento: atualizado.formaPagamento,
-            cartao_id: editFormaPagamento === "Cartão de Crédito" ? editCartaoId : null,
+            cartao_id: editUsaCartao ? editCartaoId : null,
             parcelas_total: editParcelasNum,
             compra_cartao_id: compraIdFinal || null,
           })
@@ -795,6 +891,106 @@ function GastosVariaveis() {
 
   return (
     <AppShell>
+      {/* Modal de Confirmação de Pagamento (Pendente -> Pago) */}
+      {gastoConfirmandoPagamento && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="relative w-full max-w-sm rounded-3xl border border-white/10 bg-[#161616] p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">Confirmar Pagamento</h3>
+                <p className="text-[11px] text-stone-400 truncate max-w-[240px]">
+                  {gastoConfirmandoPagamento.descricao}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGastoConfirmandoPagamento(null)}
+                className="rounded-lg p-1 text-stone-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={confirmarPagamentoGasto} className="mt-4 space-y-3.5">
+              <div>
+                <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                  Forma de pagamento
+                </label>
+                <select
+                  value={formaPagamentoConfirmar}
+                  onChange={(e) => setFormaPagamentoConfirmar(e.target.value)}
+                  className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  <option value="PIX">PIX</option>
+                  <option value="Cartão de Crédito">Cartão de Crédito</option>
+                  <option value="Cartão de Débito">Cartão de Débito</option>
+                  <option value="Dinheiro">Dinheiro</option>
+                  <option value="Boleto">Boleto</option>
+                </select>
+              </div>
+
+              {formaPagamentoConfirmar === "Cartão de Crédito" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                      Qual cartão?
+                    </label>
+                    {cartoesDisponiveis.length === 0 ? (
+                      <p className="text-[11px] text-amber-300">Sem cartão cadastrado.</p>
+                    ) : (
+                      <select
+                        value={cartaoConfirmarId}
+                        onChange={(e) => setCartaoConfirmarId(e.target.value)}
+                        className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3 py-2 text-xs text-white outline-none cursor-pointer"
+                      >
+                        {cartoesDisponiveis.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.nome} {c.ultimosDigitos ? `•••• ${c.ultimosDigitos}` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                      Parcelas
+                    </label>
+                    <select
+                      value={parcelasConfirmar}
+                      onChange={(e) => setParcelasConfirmar(e.target.value)}
+                      className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3 py-2 text-xs text-white outline-none cursor-pointer"
+                    >
+                      <option value="1">1x à vista</option>
+                      {Array.from({ length: 17 }, (_, i) => i + 2).map((n) => (
+                        <option key={n} value={String(n)}>
+                          {n}x
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setGastoConfirmandoPagamento(null)}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-stone-400 hover:text-white cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  Confirmar Pago
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Modal de Edição de Gasto Variável */}
       {gastoEditando && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -851,7 +1047,7 @@ function GastosVariaveis() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className={editStatus === "Pago" ? "grid grid-cols-2 gap-3" : ""}>
                 <div>
                   <label className="text-xs font-medium text-stone-300 mb-1 block">Status</label>
                   <select
@@ -863,23 +1059,25 @@ function GastosVariaveis() {
                     <option value="Pendente">Pendente</option>
                   </select>
                 </div>
-                <div>
-                  <label className="text-xs font-medium text-stone-300 mb-1 block">Forma Pagamento</label>
-                  <select
-                    value={editFormaPagamento}
-                    onChange={(e) => setEditFormaPagamento(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3 py-2 text-xs text-white outline-none"
-                  >
-                    <option value="PIX">PIX</option>
-                    <option value="Cartão de Crédito">Cartão de Crédito</option>
-                    <option value="Cartão de Débito">Cartão de Débito</option>
-                    <option value="Dinheiro">Dinheiro</option>
-                    <option value="Boleto">Boleto</option>
-                  </select>
-                </div>
+                {editStatus === "Pago" && (
+                  <div>
+                    <label className="text-xs font-medium text-stone-300 mb-1 block">Forma Pagamento</label>
+                    <select
+                      value={editFormaPagamento === "A definir" ? "PIX" : editFormaPagamento}
+                      onChange={(e) => setEditFormaPagamento(e.target.value)}
+                      className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="PIX">PIX</option>
+                      <option value="Cartão de Crédito">Cartão de Crédito</option>
+                      <option value="Cartão de Débito">Cartão de Débito</option>
+                      <option value="Dinheiro">Dinheiro</option>
+                      <option value="Boleto">Boleto</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
-              {editFormaPagamento === "Cartão de Crédito" && (
+              {editStatus === "Pago" && editFormaPagamento === "Cartão de Crédito" && (
                 <div className="grid grid-cols-2 gap-3 p-3 rounded-2xl bg-[#1c1c1c] border border-orange-500/20">
                   <div>
                     <label className="text-xs font-medium text-stone-300 mb-1 block">
@@ -1156,29 +1354,31 @@ function GastosVariaveis() {
                 </div>
               </div>
 
-              {/* Forma de pagamento */}
-              <div>
-                <label className="text-xs font-medium text-stone-300 mb-1.5 block">
-                  Forma de pagamento
-                </label>
-                <div className="relative">
-                  <select
-                    value={formaPagamento}
-                    onChange={(e) => setFormaPagamento(e.target.value)}
-                    className="w-full appearance-none rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 pr-8 text-xs text-white outline-none cursor-pointer"
-                  >
-                    <option value="PIX" className="bg-[#1e1e1e]">PIX</option>
-                    <option value="Cartão de Crédito" className="bg-[#1e1e1e]">Cartão de Crédito</option>
-                    <option value="Cartão de Débito" className="bg-[#1e1e1e]">Cartão de Débito</option>
-                    <option value="Dinheiro" className="bg-[#1e1e1e]">Dinheiro</option>
-                    <option value="Boleto" className="bg-[#1e1e1e]">Boleto</option>
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+              {/* Forma de pagamento — só aparece quando o status estiver como Pago */}
+              {statusGasto === "Pago" && (
+                <div>
+                  <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                    Forma de pagamento
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={formaPagamento}
+                      onChange={(e) => setFormaPagamento(e.target.value)}
+                      className="w-full appearance-none rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 pr-8 text-xs text-white outline-none cursor-pointer"
+                    >
+                      <option value="PIX" className="bg-[#1e1e1e]">PIX</option>
+                      <option value="Cartão de Crédito" className="bg-[#1e1e1e]">Cartão de Crédito</option>
+                      <option value="Cartão de Débito" className="bg-[#1e1e1e]">Cartão de Débito</option>
+                      <option value="Dinheiro" className="bg-[#1e1e1e]">Dinheiro</option>
+                      <option value="Boleto" className="bg-[#1e1e1e]">Boleto</option>
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* Opções de Cartão e Parcelamento quando Cartão de Crédito for selecionado */}
-              {formaPagamento === "Cartão de Crédito" && (
+              {/* Opções de Cartão e Parcelamento quando Pago via Cartão de Crédito */}
+              {statusGasto === "Pago" && formaPagamento === "Cartão de Crédito" && (
                 <div className="space-y-3 p-3.5 rounded-2xl bg-[#1a1a1a] border border-orange-500/20 animate-in fade-in duration-200">
                   {/* Seleção do Cartão */}
                   <div>
@@ -1429,17 +1629,21 @@ function GastosVariaveis() {
                         </p>
                         <p className="text-[11px] text-stone-400 mt-0.5 truncate flex items-center flex-wrap gap-1.5">
                           <span>{g.categoria}</span>
-                          <span>•</span>
-                          {g.formaPagamento === "Cartão de Crédito" ? (
-                            <span className="inline-flex items-center gap-1 text-orange-300 font-medium bg-orange-500/10 px-1.5 py-0.5 rounded-md border border-orange-500/20 text-[10px]">
-                              <CreditCardIcon className="h-3 w-3 text-[#F97316]" />
-                              {cartaoMap[g.cartaoId || ""]
-                                ? `${cartaoMap[g.cartaoId || ""].nome}${cartaoMap[g.cartaoId || ""].ultimosDigitos ? ` •••• ${cartaoMap[g.cartaoId || ""].ultimosDigitos}` : ""}`
-                                : "Cartão"}
-                              {(g.parcelasTotal || 1) > 1 ? ` (${g.parcelasTotal}x)` : " (à vista)"}
-                            </span>
-                          ) : (
-                            <span>{g.formaPagamento}</span>
+                          {g.status === "Pago" && g.formaPagamento && g.formaPagamento !== "A definir" && (
+                            <>
+                              <span>•</span>
+                              {g.formaPagamento === "Cartão de Crédito" ? (
+                                <span className="inline-flex items-center gap-1 text-orange-300 font-medium bg-orange-500/10 px-1.5 py-0.5 rounded-md border border-orange-500/20 text-[10px]">
+                                  <CreditCardIcon className="h-3 w-3 text-[#F97316]" />
+                                  {cartaoMap[g.cartaoId || ""]
+                                    ? `${cartaoMap[g.cartaoId || ""].nome}${cartaoMap[g.cartaoId || ""].ultimosDigitos ? ` •••• ${cartaoMap[g.cartaoId || ""].ultimosDigitos}` : ""}`
+                                    : "Cartão"}
+                                  {(g.parcelasTotal || 1) > 1 ? ` (${g.parcelasTotal}x)` : " (à vista)"}
+                                </span>
+                              ) : (
+                                <span>{g.formaPagamento}</span>
+                              )}
+                            </>
                           )}
                           <span>•</span>
                           <span>{formatarDataExibicao(g.data)}</span>

@@ -2078,11 +2078,10 @@ function AdminPage() {
                     gastosVariaveis={dadosEvolucaoAluno.gastosVariaveis}
                     comprasCartao={dadosEvolucaoAluno.comprasCartao}
                     cartoes={dadosEvolucaoAluno.cartoes}
-                    tipoContaInicial="todos"
-                    permitirFiltroTipoConta={true}
+                    tipoConta="todos"
                     compacto={true}
                     titulo={`Relatório de Evolução — ${alunoSelecionado.full_name}`}
-                    subtitulo="Analise a evolução de receitas, despesas fixas e variáveis do cliente no período selecionado."
+                    subtitulo="Analise a evolução semanal, mensal ou anual de receitas, despesas fixas e variáveis do cliente."
                   />
                 )}
               </div>

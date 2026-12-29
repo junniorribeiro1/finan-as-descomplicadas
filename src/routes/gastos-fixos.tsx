@@ -28,8 +28,14 @@ import {
   parseObservacaoGastoFixo,
   serializeObservacaoGastoFixo,
   obterValorGastoFixoNoMes,
+  obterStatusGastoFixoNoMes,
+  obterFormaPagamentoGastoFixoNoMes,
+  obterCartaoIdGastoFixoNoMes,
+  gastoFixoTemValorDefinidoNoMes,
+  gastoFixoVigenteNoMes,
   chaveMesAno,
   type GastoFixoItem,
+  type PagamentoMensalGastoFixo,
   type CartaoItem,
 } from "@/lib/financial-service";
 import { toast } from "sonner";
@@ -148,6 +154,15 @@ function GastosFixos() {
   const [editValorMesAtual, setEditValorMesAtual] = useState("");
   const [editValoresMensais, setEditValoresMensais] = useState<Record<string, number>>({});
   const [editObservacao, setEditObservacao] = useState("");
+
+  // Edição inline rápida do valor mensal (para gastos fixos com valor variável)
+  const [editandoValorRapidoId, setEditandoValorRapidoId] = useState<string | null>(null);
+  const [valorRapidoInput, setValorRapidoInput] = useState("");
+
+  // Modal de confirmação de pagamento (ao mudar Pendente -> Pago na lista)
+  const [gastoConfirmandoPagamento, setGastoConfirmandoPagamento] = useState<GastoFixoItem | null>(null);
+  const [formaPagamentoConfirmar, setFormaPagamentoConfirmar] = useState("PIX");
+  const [cartaoConfirmarId, setCartaoConfirmarId] = useState("");
 
   // Cartões de crédito do usuário
   const [cartoes, setCartoes] = useState<CartaoItem[]>([]);
@@ -311,6 +326,7 @@ function GastosFixos() {
             observacao: parsedObs.observacaoLimpa || undefined,
             valorVariavel: parsedObs.valorVariavel,
             valoresMensais: parsedObs.valoresMensais,
+            pagamentosMensais: parsedObs.pagamentosMensais,
             cartaoId: f.cartao_id || undefined,
             compraCartaoId: f.compra_cartao_id || undefined,
             created_at: f.created_at,
@@ -344,35 +360,39 @@ function GastosFixos() {
 
   const chavePeriodoAtivo = chaveMesAno(periodo.ano, periodo.mesIndex);
 
-  // Cálculos dos Top Cards baseados estritamente na conta ativa (Pessoal ou Empresa) e valor do mês selecionado
-  const gastosAtivosConta = gastosFiltradosPorConta.filter((g) => g.ativo);
+  // Cálculos dos Top Cards baseados na conta ativa e somente nos gastos fixos vigentes no mês selecionado
+  const gastosAtivosConta = gastosFiltradosPorConta.filter(
+    (g) => g.ativo && gastoFixoVigenteNoMes(g, periodo.ano, periodo.mesIndex)
+  );
   const totalMes = gastosAtivosConta.reduce(
     (acc, curr) => acc + obterValorGastoFixoNoMes(curr, periodo.ano, periodo.mesIndex),
     0
   );
   const totalPagos = gastosAtivosConta
-    .filter((g) => g.status === "Pago")
+    .filter((g) => obterStatusGastoFixoNoMes(g, periodo.ano, periodo.mesIndex) === "Pago")
     .reduce((acc, curr) => acc + obterValorGastoFixoNoMes(curr, periodo.ano, periodo.mesIndex), 0);
   const totalPendentes = Math.max(0, totalMes - totalPagos);
   const pctPago = totalMes > 0 ? Math.round((totalPagos / totalMes) * 100) : 0;
   const pctPendente = totalMes > 0 ? 100 - pctPago : 0;
 
-  // Lista final visível aplicando busca segura e filtro de status
+  // Lista final visível aplicando busca segura e filtro de status (por mês)
   const listaVisivel = useMemo(() => {
     return gastosFiltradosPorConta.filter((g) => {
-      if (filtroStatus === "pagos" && g.status !== "Pago") return false;
-      if (filtroStatus === "pendentes" && g.status !== "Pendente") return false;
+      const statusMes = obterStatusGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+      const formaMes = obterFormaPagamentoGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+      if (filtroStatus === "pagos" && statusMes !== "Pago") return false;
+      if (filtroStatus === "pendentes" && statusMes !== "Pendente") return false;
       if (busca.trim()) {
         const termo = busca.toLowerCase();
         return (
           (g.nome || "").toLowerCase().includes(termo) ||
           (g.categoria || "").toLowerCase().includes(termo) ||
-          (g.formaPagamento || "").toLowerCase().includes(termo)
+          (formaMes || "").toLowerCase().includes(termo)
         );
       }
       return true;
     });
-  }, [gastosFiltradosPorConta, filtroStatus, busca]);
+  }, [gastosFiltradosPorConta, filtroStatus, busca, periodo.ano, periodo.mesIndex]);
 
   // Criar Novo Gasto Fixo
   const handleSalvarGasto = async (e: React.FormEvent) => {
@@ -388,7 +408,7 @@ function GastosFixos() {
       return;
     }
 
-    if (formaPagamento === "Cartão de Crédito") {
+    if (statusGasto === "Pago" && formaPagamento === "Cartão de Crédito") {
       if (cartoesDisponiveis.length === 0) {
         toast.error("Cadastre um cartão de crédito na aba Cartões de Crédito antes de vincular.");
         return;
@@ -399,14 +419,28 @@ function GastosFixos() {
       }
     }
 
+    const formaPagamentoFinal = statusGasto === "Pago" ? formaPagamento : "A definir";
+    const usaCartao = statusGasto === "Pago" && formaPagamento === "Cartão de Crédito";
+
     const diaParsed = Math.min(31, Math.max(1, parseInt(diaVenc) || 5));
     const valoresMensaisIniciais: Record<string, number> = valorVariavel
       ? { [chavePeriodoAtivo]: parsedValor }
       : {};
+    const pagamentosMensaisIniciais: Record<string, PagamentoMensalGastoFixo> =
+      valorVariavel && statusGasto === "Pago"
+        ? {
+            [chavePeriodoAtivo]: {
+              status: "Pago",
+              formaPagamento: formaPagamentoFinal,
+              ...(usaCartao && cartaoId ? { cartaoId } : {}),
+            },
+          }
+        : {};
     const observacaoSerializada = serializeObservacaoGastoFixo(
       observacao.trim(),
       valorVariavel,
-      valoresMensaisIniciais
+      valoresMensaisIniciais,
+      pagamentosMensaisIniciais
     );
     const novoGastoTemp: GastoFixoItem = {
       id: "temp-" + Date.now(),
@@ -414,15 +448,17 @@ function GastosFixos() {
       nome: nome.trim(),
       valor: parsedValor,
       diaVenc: diaParsed,
-      status: statusGasto,
+      status: valorVariavel ? "Pendente" : statusGasto,
       categoria,
-      formaPagamento,
+      formaPagamento: valorVariavel ? "A definir" : formaPagamentoFinal,
       ativo,
       tipoConta,
       observacao: observacao.trim() || undefined,
       valorVariavel,
       valoresMensais: valoresMensaisIniciais,
-      cartaoId: formaPagamento === "Cartão de Crédito" ? cartaoId : undefined,
+      pagamentosMensais: pagamentosMensaisIniciais,
+      cartaoId: usaCartao ? cartaoId : undefined,
+      created_at: new Date().toISOString(),
     };
 
     setGastos((prev) => [...prev, novoGastoTemp].sort((a, b) => a.diaVenc - b.diaVenc));
@@ -435,8 +471,8 @@ function GastosFixos() {
       if (user?.id) {
         let compraCartaoIdGerada: string | null = null;
 
-        // Se for cartão de crédito, insere em compras_cartao
-        if (formaPagamento === "Cartão de Crédito" && cartaoId) {
+        // Se for pago no cartão de crédito, insere em compras_cartao
+        if (usaCartao && cartaoId) {
           const hojeISO = new Date().toISOString().split("T")[0];
           const { data: compraInserida, error: errCompra } = await supabase
             .from("compras_cartao")
@@ -484,7 +520,7 @@ function GastosFixos() {
             ativo: novoGastoTemp.ativo,
             tipo_conta: tipoConta,
             observacao: observacaoSerializada,
-            cartao_id: formaPagamento === "Cartão de Crédito" ? cartaoId : null,
+            cartao_id: usaCartao ? cartaoId : null,
             compra_cartao_id: compraCartaoIdGerada,
           })
           .select()
@@ -516,6 +552,7 @@ function GastosFixos() {
                     observacao: parsedIns.observacaoLimpa || undefined,
                     valorVariavel: parsedIns.valorVariavel,
                     valoresMensais: parsedIns.valoresMensais,
+                    pagamentosMensais: parsedIns.pagamentosMensais,
                     cartaoId: inserted.cartao_id || undefined,
                     compraCartaoId: inserted.compra_cartao_id || undefined,
                     created_at: inserted.created_at,
@@ -538,11 +575,101 @@ function GastosFixos() {
     }
   };
 
-  // Alternar Status (Pago / Pendente)
+  // Salvar valor rápido exclusivamente para o mês selecionado (sem alterar outros meses)
+  const salvarValorMensalRapido = async (g: GastoFixoItem) => {
+    const parsed = parseFloat(valorRapidoInput.replace(/\./g, "").replace(",", "."));
+    if (Number.isNaN(parsed) || parsed < 0) {
+      toast.error("Informe um valor válido.");
+      return;
+    }
+
+    const novosValoresMensais: Record<string, number> = {
+      ...(g.valoresMensais || {}),
+      [chavePeriodoAtivo]: parsed,
+    };
+    const obsSerializada = serializeObservacaoGastoFixo(
+      g.observacao || "",
+      true,
+      novosValoresMensais,
+      g.pagamentosMensais
+    );
+
+    setGastos((prev) =>
+      prev.map((item) =>
+        item.id === g.id
+          ? { ...item, valorVariavel: true, valoresMensais: novosValoresMensais }
+          : item
+      )
+    );
+    setEditandoValorRapidoId(null);
+    setValorRapidoInput("");
+
+    try {
+      if (user?.id && !g.id.startsWith("temp-")) {
+        await supabase
+          .from("gastos_fixos")
+          .update({ observacao: obsSerializada })
+          .eq("id", g.id)
+          .eq("user_id", user.id);
+      }
+      notificarAtualizacaoFinanceira();
+      toast.success(`Valor de ${periodo.rotuloExibicao} salvo: ${brl(parsed)}!`);
+    } catch {
+      toast.error("Erro ao salvar valor do mês.");
+    }
+  };
+
+  // Alternar Status (Pago / Pendente) — ao mudar Pendente -> Pago solicita forma de pagamento
+  // Para gastos com regra de valor variável, o pagamento vale EXCLUSIVAMENTE para o mês selecionado.
   const alternarStatus = async (id: string) => {
     const itemAtual = gastos.find((g) => g.id === id);
     if (!itemAtual) return;
-    const novoStatus: "Pendente" | "Pago" = itemAtual.status === "Pago" ? "Pendente" : "Pago";
+
+    const statusAtualMes = obterStatusGastoFixoNoMes(itemAtual, periodo.ano, periodo.mesIndex);
+    const formaAtualMes = obterFormaPagamentoGastoFixoNoMes(itemAtual, periodo.ano, periodo.mesIndex);
+    const cartaoAtualMes = obterCartaoIdGastoFixoNoMes(itemAtual, periodo.ano, periodo.mesIndex);
+
+    if (statusAtualMes === "Pendente") {
+      setGastoConfirmandoPagamento(itemAtual);
+      const formaInicial = formaAtualMes && formaAtualMes !== "A definir" ? formaAtualMes : "PIX";
+      setFormaPagamentoConfirmar(formaInicial);
+      setCartaoConfirmarId(cartaoAtualMes || cartoesDisponiveis[0]?.id || "");
+      return;
+    }
+
+    const novoStatus: "Pendente" | "Pago" = "Pendente";
+
+    if (itemAtual.valorVariavel) {
+      const novosPagamentos: Record<string, PagamentoMensalGastoFixo> = {
+        ...(itemAtual.pagamentosMensais || {}),
+      };
+      delete novosPagamentos[chavePeriodoAtivo];
+      const obsSerializada = serializeObservacaoGastoFixo(
+        itemAtual.observacao || "",
+        true,
+        itemAtual.valoresMensais,
+        novosPagamentos
+      );
+
+      setGastos((prev) =>
+        prev.map((g) => (g.id === id ? { ...g, pagamentosMensais: novosPagamentos } : g))
+      );
+
+      try {
+        if (user?.id && !id.startsWith("temp-")) {
+          await supabase
+            .from("gastos_fixos")
+            .update({ observacao: obsSerializada })
+            .eq("id", id)
+            .eq("user_id", user.id);
+        }
+        notificarAtualizacaoFinanceira();
+        toast.success(`Conta marcada como Pendente em ${periodo.rotuloExibicao}!`);
+      } catch {
+        toast.error("Erro ao atualizar status.");
+      }
+      return;
+    }
 
     setGastos((prev) =>
       prev.map((g) => (g.id === id ? { ...g, status: novoStatus } : g))
@@ -560,6 +687,133 @@ function GastosFixos() {
       toast.success(`Conta alterada para ${novoStatus}!`);
     } catch {
       toast.error("Erro ao atualizar status.");
+    }
+  };
+
+  // Confirmar pagamento escolhendo a forma de pagamento
+  const confirmarPagamentoGasto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gastoConfirmandoPagamento) return;
+    const item = gastoConfirmandoPagamento;
+    const usaCartao = formaPagamentoConfirmar === "Cartão de Crédito";
+
+    if (usaCartao && !cartaoConfirmarId) {
+      toast.error("Selecione o cartão utilizado para o pagamento.");
+      return;
+    }
+
+    const valorNoMes = obterValorGastoFixoNoMes(item, periodo.ano, periodo.mesIndex);
+
+    // Se for despesa fixa com valor variável, registra o pagamento SOMENTE para o mês selecionado
+    if (item.valorVariavel) {
+      const novosPagamentos: Record<string, PagamentoMensalGastoFixo> = {
+        ...(item.pagamentosMensais || {}),
+        [chavePeriodoAtivo]: {
+          status: "Pago",
+          formaPagamento: formaPagamentoConfirmar,
+          ...(usaCartao && cartaoConfirmarId ? { cartaoId: cartaoConfirmarId } : {}),
+        },
+      };
+      const obsSerializada = serializeObservacaoGastoFixo(
+        item.observacao || "",
+        true,
+        item.valoresMensais,
+        novosPagamentos
+      );
+
+      setGastos((prev) =>
+        prev.map((g) => (g.id === item.id ? { ...g, pagamentosMensais: novosPagamentos } : g))
+      );
+      setGastoConfirmandoPagamento(null);
+
+      try {
+        if (user?.id && !item.id.startsWith("temp-")) {
+          if (usaCartao && cartaoConfirmarId && valorNoMes > 0) {
+            const diaMes = String(Math.min(28, Math.max(1, item.diaVenc || 5))).padStart(2, "0");
+            const dataCompraMes = `${periodo.ano}-${String(periodo.mesIndex + 1).padStart(2, "0")}-${diaMes}`;
+            await supabase.from("compras_cartao").insert({
+              user_id: user.id,
+              cartao_id: cartaoConfirmarId,
+              descricao: `${item.nome} (${periodo.mesTexto}/${periodo.ano})`,
+              categoria: item.categoria,
+              valor: valorNoMes,
+              data: dataCompraMes,
+              parcela_atual: 1,
+              parcelas_total: 1,
+              tipo_conta: tipoConta,
+              gasto_origem_id: item.id,
+              origem_tipo: "gasto_fixo",
+            });
+          }
+
+          await supabase
+            .from("gastos_fixos")
+            .update({ observacao: obsSerializada })
+            .eq("id", item.id)
+            .eq("user_id", user.id);
+        }
+        notificarAtualizacaoFinanceira();
+        toast.success(`Pago em ${periodo.rotuloExibicao} via ${formaPagamentoConfirmar}!`);
+      } catch {
+        toast.error("Erro ao confirmar pagamento.");
+      }
+      return;
+    }
+
+    setGastos((prev) =>
+      prev.map((g) =>
+        g.id === item.id
+          ? {
+              ...g,
+              status: "Pago",
+              formaPagamento: formaPagamentoConfirmar,
+              cartaoId: usaCartao ? cartaoConfirmarId : undefined,
+            }
+          : g
+      )
+    );
+    setGastoConfirmandoPagamento(null);
+
+    try {
+      if (user?.id && !item.id.startsWith("temp-")) {
+        let compraIdFinal = item.compraCartaoId;
+        if (usaCartao && cartaoConfirmarId && !compraIdFinal) {
+          const hojeISO = new Date().toISOString().split("T")[0];
+          const { data: novaComp } = await supabase
+            .from("compras_cartao")
+            .insert({
+              user_id: user.id,
+              cartao_id: cartaoConfirmarId,
+              descricao: item.nome,
+              categoria: item.categoria,
+              valor: valorNoMes > 0 ? valorNoMes : item.valor,
+              data: hojeISO,
+              parcela_atual: 1,
+              parcelas_total: 1,
+              tipo_conta: tipoConta,
+              gasto_origem_id: item.id,
+              origem_tipo: "gasto_fixo",
+            })
+            .select()
+            .single();
+          if (novaComp) compraIdFinal = novaComp.id;
+        }
+
+        await supabase
+          .from("gastos_fixos")
+          .update({
+            status: "Pago",
+            forma_pagamento: formaPagamentoConfirmar,
+            cartao_id: usaCartao ? cartaoConfirmarId : null,
+            compra_cartao_id: compraIdFinal || null,
+          })
+          .eq("id", item.id)
+          .eq("user_id", user.id);
+      }
+      notificarAtualizacaoFinanceira();
+      toast.success(`Conta paga via ${formaPagamentoConfirmar}!`);
+    } catch {
+      toast.error("Erro ao confirmar pagamento.");
     }
   };
 
@@ -592,20 +846,24 @@ function GastosFixos() {
   const abrirEdicao = (g: GastoFixoItem) => {
     setGastoEditando(g);
     setEditNome(g.nome);
-    setEditValor(g.valor.toFixed(2).replace(".", ","));
+    const ehVar = Boolean(g.valorVariavel) || Object.keys(g.valoresMensais || {}).length > 0;
+    const valorDoMes = obterValorGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+    setEditValor(
+      ehVar
+        ? valorDoMes.toFixed(2).replace(".", ",")
+        : g.valor.toFixed(2).replace(".", ",")
+    );
     setEditDiaVenc(String(g.diaVenc));
-    setEditStatus(g.status);
+    setEditStatus(obterStatusGastoFixoNoMes(g, periodo.ano, periodo.mesIndex));
     setEditCategoria(g.categoria);
-    setEditFormaPagamento(g.formaPagamento);
-    setEditCartaoId(g.cartaoId || (cartoesDisponiveis[0]?.id || ""));
+    const formaMes = obterFormaPagamentoGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+    setEditFormaPagamento(formaMes && formaMes !== "A definir" ? formaMes : "PIX");
+    setEditCartaoId(obterCartaoIdGastoFixoNoMes(g, periodo.ano, periodo.mesIndex) || (cartoesDisponiveis[0]?.id || ""));
     setEditAtivo(g.ativo);
     const mapaMensal = { ...(g.valoresMensais || {}) };
     setEditValoresMensais(mapaMensal);
-    setEditValorVariavel(Boolean(g.valorVariavel) || Object.keys(mapaMensal).length > 0);
-    const valMes = mapaMensal[chavePeriodoAtivo];
-    setEditValorMesAtual(
-      typeof valMes === "number" ? valMes.toFixed(2).replace(".", ",") : ""
-    );
+    setEditValorVariavel(ehVar);
+    setEditValorMesAtual(valorDoMes.toFixed(2).replace(".", ","));
     setEditObservacao(g.observacao || "");
   };
 
@@ -618,13 +876,16 @@ function GastosFixos() {
       return;
     }
 
-    const valNum = parseFloat(editValor.replace(/\./g, "").replace(",", ".")) || 0;
-    if (valNum <= 0) {
+    const valNum = parseFloat(editValor.replace(/\./g, "").replace(",", "."));
+    if (Number.isNaN(valNum) || valNum < 0 || (!editValorVariavel && valNum <= 0)) {
       toast.error("Informe um valor válido.");
       return;
     }
 
-    if (editFormaPagamento === "Cartão de Crédito") {
+    const editUsaCartao = editStatus === "Pago" && editFormaPagamento === "Cartão de Crédito";
+    const editFormaFinal = editStatus === "Pago" ? editFormaPagamento : "A definir";
+
+    if (editUsaCartao) {
       if (cartoesDisponiveis.length === 0) {
         toast.error("Cadastre um cartão de crédito primeiro.");
         return;
@@ -637,35 +898,47 @@ function GastosFixos() {
 
     const diaParsed = Math.min(31, Math.max(1, parseInt(editDiaVenc) || 5));
     const novosValoresMensais: Record<string, number> = { ...editValoresMensais };
-    if (editValorMesAtual.trim()) {
-      const valMesParsed = parseFloat(editValorMesAtual.replace(/\./g, "").replace(",", "."));
-      if (!Number.isNaN(valMesParsed) && valMesParsed >= 0) {
-        novosValoresMensais[chavePeriodoAtivo] = valMesParsed;
-      }
-    } else {
-      delete novosValoresMensais[chavePeriodoAtivo];
+    if (editValorVariavel) {
+      novosValoresMensais[chavePeriodoAtivo] = valNum;
     }
 
-    const ehVariavelFinal = editValorVariavel || Object.keys(novosValoresMensais).length > 0;
+    const ehVariavelFinal = editValorVariavel;
+    const novosPagamentosMensais: Record<string, PagamentoMensalGastoFixo> = {
+      ...(gastoEditando.pagamentosMensais || {}),
+    };
+    if (ehVariavelFinal) {
+      if (editStatus === "Pago") {
+        novosPagamentosMensais[chavePeriodoAtivo] = {
+          status: "Pago",
+          formaPagamento: editFormaFinal,
+          ...(editUsaCartao && editCartaoId ? { cartaoId: editCartaoId } : {}),
+        };
+      } else {
+        delete novosPagamentosMensais[chavePeriodoAtivo];
+      }
+    }
+
     const obsSerializada = serializeObservacaoGastoFixo(
       editObservacao.trim(),
       ehVariavelFinal,
-      novosValoresMensais
+      ehVariavelFinal ? novosValoresMensais : undefined,
+      ehVariavelFinal ? novosPagamentosMensais : undefined
     );
 
     const atualizado: GastoFixoItem = {
       ...gastoEditando,
       nome: editNome.trim(),
-      valor: valNum,
+      valor: ehVariavelFinal ? gastoEditando.valor : valNum,
       diaVenc: diaParsed,
-      status: editStatus,
+      status: ehVariavelFinal ? "Pendente" : editStatus,
       categoria: editCategoria,
-      formaPagamento: editFormaPagamento,
-      cartaoId: editFormaPagamento === "Cartão de Crédito" ? editCartaoId : undefined,
+      formaPagamento: ehVariavelFinal ? "A definir" : editFormaFinal,
+      cartaoId: !ehVariavelFinal && editUsaCartao ? editCartaoId : undefined,
       ativo: editAtivo,
       observacao: editObservacao.trim() || undefined,
       valorVariavel: ehVariavelFinal,
-      valoresMensais: novosValoresMensais,
+      valoresMensais: ehVariavelFinal ? novosValoresMensais : {},
+      pagamentosMensais: ehVariavelFinal ? novosPagamentosMensais : {},
     };
 
     setGastos((prev) =>
@@ -679,7 +952,7 @@ function GastosFixos() {
       if (user?.id && !gastoEditando.id.startsWith("temp-")) {
         let compraIdFinal = gastoEditando.compraCartaoId;
 
-        if (editFormaPagamento === "Cartão de Crédito" && editCartaoId) {
+        if (editUsaCartao && editCartaoId) {
           if (compraIdFinal) {
             await supabase
               .from("compras_cartao")
@@ -735,7 +1008,7 @@ function GastosFixos() {
             forma_pagamento: atualizado.formaPagamento,
             ativo: atualizado.ativo,
             observacao: obsSerializada,
-            cartao_id: editFormaPagamento === "Cartão de Crédito" ? editCartaoId : null,
+            cartao_id: editUsaCartao ? editCartaoId : null,
             compra_cartao_id: compraIdFinal || null,
           })
           .eq("id", gastoEditando.id)
@@ -812,6 +1085,87 @@ function GastosFixos() {
 
   return (
     <AppShell>
+      {/* Modal de Confirmação de Pagamento (Pendente -> Pago) */}
+      {gastoConfirmandoPagamento && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="relative w-full max-w-sm rounded-3xl border border-white/10 bg-[#161616] p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">Confirmar Pagamento</h3>
+                <p className="text-[11px] text-stone-400 truncate max-w-[240px]">
+                  {gastoConfirmandoPagamento.nome}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGastoConfirmandoPagamento(null)}
+                className="rounded-lg p-1 text-stone-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={confirmarPagamentoGasto} className="mt-4 space-y-3.5">
+              <div>
+                <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                  Forma de pagamento
+                </label>
+                <select
+                  value={formaPagamentoConfirmar}
+                  onChange={(e) => setFormaPagamentoConfirmar(e.target.value)}
+                  className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  <option value="PIX">PIX</option>
+                  <option value="Boleto">Boleto</option>
+                  <option value="Cartão de Crédito">Cartão de Crédito</option>
+                  <option value="Débito Automático">Débito Automático</option>
+                  <option value="Dinheiro">Dinheiro</option>
+                </select>
+              </div>
+
+              {formaPagamentoConfirmar === "Cartão de Crédito" && (
+                <div>
+                  <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                    Qual cartão?
+                  </label>
+                  {cartoesDisponiveis.length === 0 ? (
+                    <p className="text-[11px] text-amber-300">Nenhum cartão cadastrado neste perfil.</p>
+                  ) : (
+                    <select
+                      value={cartaoConfirmarId}
+                      onChange={(e) => setCartaoConfirmarId(e.target.value)}
+                      className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 text-xs text-white outline-none cursor-pointer"
+                    >
+                      {cartoesDisponiveis.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nome} {c.ultimosDigitos ? `•••• ${c.ultimosDigitos}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setGastoConfirmandoPagamento(null)}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-stone-400 hover:text-white cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  Confirmar Pago
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Modal de Edição de Gasto Fixo */}
       {gastoEditando && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -849,11 +1203,14 @@ function GastosFixos() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-medium text-stone-300 mb-1 block">Valor (R$)</label>
+                  <label className="text-xs font-medium text-stone-300 mb-1 block">
+                    {editValorVariavel ? `Valor em ${periodo.mesTexto} (R$)` : "Valor (R$)"}
+                  </label>
                   <input
                     type="text"
                     value={editValor}
                     onChange={(e) => setEditValor(e.target.value)}
+                    placeholder="0,00"
                     className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2 text-xs text-white outline-none focus:border-orange-500/60"
                   />
                 </div>
@@ -870,7 +1227,7 @@ function GastosFixos() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className={editStatus === "Pago" ? "grid grid-cols-2 gap-3" : ""}>
                 <div>
                   <label className="text-xs font-medium text-stone-300 mb-1 block">Status</label>
                   <select
@@ -882,23 +1239,25 @@ function GastosFixos() {
                     <option value="Pago">Pago</option>
                   </select>
                 </div>
-                <div>
-                  <label className="text-xs font-medium text-stone-300 mb-1 block">Forma Pagamento</label>
-                  <select
-                    value={editFormaPagamento}
-                    onChange={(e) => setEditFormaPagamento(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3 py-2 text-xs text-white outline-none"
-                  >
-                    <option value="Boleto">Boleto</option>
-                    <option value="Cartão de Crédito">Cartão de Crédito</option>
-                    <option value="Débito Automático">Débito Automático</option>
-                    <option value="PIX">PIX</option>
-                    <option value="Dinheiro">Dinheiro</option>
-                  </select>
-                </div>
+                {editStatus === "Pago" && (
+                  <div>
+                    <label className="text-xs font-medium text-stone-300 mb-1 block">Forma Pagamento</label>
+                    <select
+                      value={editFormaPagamento === "A definir" ? "PIX" : editFormaPagamento}
+                      onChange={(e) => setEditFormaPagamento(e.target.value)}
+                      className="w-full rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="Boleto">Boleto</option>
+                      <option value="Cartão de Crédito">Cartão de Crédito</option>
+                      <option value="Débito Automático">Débito Automático</option>
+                      <option value="PIX">PIX</option>
+                      <option value="Dinheiro">Dinheiro</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
-              {editFormaPagamento === "Cartão de Crédito" && (
+              {editStatus === "Pago" && editFormaPagamento === "Cartão de Crédito" && (
                 <div className="p-3 rounded-2xl bg-[#1c1c1c] border border-orange-500/20">
                   <label className="text-xs font-medium text-stone-300 mb-1 block">
                     Qual cartão? <span className="text-orange-400">*</span>
@@ -955,90 +1314,29 @@ function GastosFixos() {
                 </button>
               </div>
 
-              {/* Valor variável entre meses */}
-              <div className="rounded-2xl border border-amber-500/25 bg-amber-500/[0.06] p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-semibold text-amber-200 block leading-tight">
-                      Valor variável entre meses
-                    </span>
-                    <span className="text-[10px] text-stone-400 block">
-                      Permite definir um valor final específico para cada mês
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setEditValorVariavel(!editValorVariavel)}
-                    className={cn(
-                      "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer",
-                      editValorVariavel ? "bg-amber-500" : "bg-stone-700"
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "inline-block h-4 w-4 rounded-full bg-white transition-transform shadow-sm",
-                        editValorVariavel ? "translate-x-6" : "translate-x-1"
-                      )}
-                    />
-                  </button>
+              {/* Toggle simples: Valor variável entre meses */}
+              <div className="flex items-center justify-between py-1">
+                <div>
+                  <span className="text-xs text-stone-300 block">Valor variável entre meses</span>
+                  <span className="text-[10px] text-stone-500 block">
+                    Próximos meses iniciam em R$ 0,00 para preenchimento mensal
+                  </span>
                 </div>
-
-                {editValorVariavel && (
-                  <div className="space-y-2 pt-1 border-t border-white/[0.06]">
-                    <div>
-                      <label className="text-[11px] font-medium text-stone-300 mb-1 block">
-                        Valor final em <strong className="text-amber-300">{periodo.rotuloExibicao}</strong> (R$)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={editValorMesAtual}
-                          onChange={(e) => setEditValorMesAtual(e.target.value)}
-                          placeholder={`Padrão: ${editValor || "0,00"}`}
-                          className="w-full rounded-xl border border-amber-500/30 bg-[#1e1e1e] px-3 py-1.5 text-xs text-white outline-none focus:border-amber-400"
-                        />
-                        {editValorMesAtual && (
-                          <button
-                            type="button"
-                            onClick={() => setEditValorMesAtual("")}
-                            className="shrink-0 rounded-lg border border-white/10 px-2 py-1.5 text-[10px] text-stone-400 hover:text-white cursor-pointer"
-                            title="Voltar ao valor padrão neste mês"
-                          >
-                            Padrão
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {Object.keys(editValoresMensais).length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {Object.entries(editValoresMensais)
-                          .sort(([a], [b]) => a.localeCompare(b))
-                          .map(([mesKey, vMes]) => (
-                            <span
-                              key={mesKey}
-                              className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[10px] text-stone-300 font-mono"
-                            >
-                              {mesKey}: {brl(vMes)}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const copia = { ...editValoresMensais };
-                                  delete copia[mesKey];
-                                  setEditValoresMensais(copia);
-                                  if (mesKey === chavePeriodoAtivo) setEditValorMesAtual("");
-                                }}
-                                className="text-stone-400 hover:text-rose-400 cursor-pointer ml-0.5"
-                                title="Remover ajuste deste mês"
-                              >
-                                ×
-                              </button>
-                            </span>
-                          ))}
-                      </div>
+                <button
+                  type="button"
+                  onClick={() => setEditValorVariavel(!editValorVariavel)}
+                  className={cn(
+                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer",
+                    editValorVariavel ? "bg-amber-500" : "bg-stone-700"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "inline-block h-4 w-4 rounded-full bg-white transition-transform shadow-sm",
+                      editValorVariavel ? "translate-x-6" : "translate-x-1"
                     )}
-                  </div>
-                )}
+                  />
+                </button>
               </div>
 
               <div>
@@ -1279,29 +1577,31 @@ function GastosFixos() {
                 </div>
               </div>
 
-              {/* Forma de pagamento */}
-              <div>
-                <label className="text-xs font-medium text-stone-300 mb-1.5 block">
-                  Forma de pagamento
-                </label>
-                <div className="relative">
-                  <select
-                    value={formaPagamento}
-                    onChange={(e) => setFormaPagamento(e.target.value)}
-                    className="w-full appearance-none rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 pr-8 text-xs text-white outline-none cursor-pointer"
-                  >
-                    <option value="Boleto" className="bg-[#1e1e1e]">Boleto</option>
-                    <option value="Cartão de Crédito" className="bg-[#1e1e1e]">Cartão de Crédito</option>
-                    <option value="Débito Automático" className="bg-[#1e1e1e]">Débito Automático</option>
-                    <option value="PIX" className="bg-[#1e1e1e]">PIX</option>
-                    <option value="Dinheiro" className="bg-[#1e1e1e]">Dinheiro</option>
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+              {/* Forma de pagamento — só aparece quando o status estiver como Pago */}
+              {statusGasto === "Pago" && (
+                <div>
+                  <label className="text-xs font-medium text-stone-300 mb-1.5 block">
+                    Forma de pagamento
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={formaPagamento}
+                      onChange={(e) => setFormaPagamento(e.target.value)}
+                      className="w-full appearance-none rounded-xl border border-white/[0.08] bg-[#1e1e1e] px-3.5 py-2.5 pr-8 text-xs text-white outline-none cursor-pointer"
+                    >
+                      <option value="Boleto" className="bg-[#1e1e1e]">Boleto</option>
+                      <option value="Cartão de Crédito" className="bg-[#1e1e1e]">Cartão de Crédito</option>
+                      <option value="Débito Automático" className="bg-[#1e1e1e]">Débito Automático</option>
+                      <option value="PIX" className="bg-[#1e1e1e]">PIX</option>
+                      <option value="Dinheiro" className="bg-[#1e1e1e]">Dinheiro</option>
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Seleção de Cartão de Crédito */}
-              {formaPagamento === "Cartão de Crédito" && (
+              {statusGasto === "Pago" && formaPagamento === "Cartão de Crédito" && (
                 <div className="space-y-2 p-3.5 rounded-2xl bg-[#1a1a1a] border border-orange-500/20 animate-in fade-in duration-200">
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-medium text-stone-300 block">
@@ -1512,7 +1812,11 @@ function GastosFixos() {
             {/* Lista com Itens */}
             {listaVisivel.length > 0 && (
               <div className="divide-y divide-white/[0.06] mt-3 max-h-[500px] overflow-y-auto pr-1">
-                {listaVisivel.map((g) => (
+                {listaVisivel.map((g) => {
+                  const statusItemMes = obterStatusGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+                  const formaItemMes = obterFormaPagamentoGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+                  const cartaoItemMes = obterCartaoIdGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+                  return (
                   <div
                     key={g.id}
                     className={cn(
@@ -1526,7 +1830,7 @@ function GastosFixos() {
                         title={`Vence todo dia ${g.diaVenc}`}
                         className={cn(
                           "h-10 w-10 shrink-0 rounded-xl flex flex-col items-center justify-center font-bold text-xs shadow-sm",
-                          g.status === "Pago"
+                          statusItemMes === "Pago"
                             ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                             : "bg-orange-500/10 text-[#F97316] border border-orange-500/20"
                         )}
@@ -1557,16 +1861,20 @@ function GastosFixos() {
                           <span>Vence dia {g.diaVenc} de {periodo.mesTexto}</span>
                           <span>•</span>
                           <span>{g.categoria}</span>
-                          <span>•</span>
-                          {g.formaPagamento === "Cartão de Crédito" ? (
-                            <span className="inline-flex items-center gap-1 text-orange-300 font-medium bg-orange-500/10 px-1.5 py-0.5 rounded-md border border-orange-500/20 text-[10px]">
-                              <CreditCardIcon className="h-3 w-3 text-[#F97316]" />
-                              {cartaoMap[g.cartaoId || ""]
-                                ? `${cartaoMap[g.cartaoId || ""].nome}${cartaoMap[g.cartaoId || ""].ultimosDigitos ? ` •••• ${cartaoMap[g.cartaoId || ""].ultimosDigitos}` : ""}`
-                                : "Cartão"}
-                            </span>
-                          ) : (
-                            <span>{g.formaPagamento}</span>
+                          {statusItemMes === "Pago" && formaItemMes && formaItemMes !== "A definir" && (
+                            <>
+                              <span>•</span>
+                              {formaItemMes === "Cartão de Crédito" ? (
+                                <span className="inline-flex items-center gap-1 text-orange-300 font-medium bg-orange-500/10 px-1.5 py-0.5 rounded-md border border-orange-500/20 text-[10px]">
+                                  <CreditCardIcon className="h-3 w-3 text-[#F97316]" />
+                                  {cartaoMap[cartaoItemMes || ""]
+                                    ? `${cartaoMap[cartaoItemMes || ""].nome}${cartaoMap[cartaoItemMes || ""].ultimosDigitos ? ` •••• ${cartaoMap[cartaoItemMes || ""].ultimosDigitos}` : ""}`
+                                    : "Cartão"}
+                                </span>
+                              ) : (
+                                <span>{formaItemMes}</span>
+                              )}
+                            </>
                           )}
                           {g.observacao && (
                             <>
@@ -1579,18 +1887,74 @@ function GastosFixos() {
                     </div>
 
                     <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                      <div className="text-right">
-                        <span className="font-display text-xs sm:text-sm font-bold text-white font-mono block">
-                          {brl(obterValorGastoFixoNoMes(g, periodo.ano, periodo.mesIndex))}
-                        </span>
-                        {g.valoresMensais &&
-                          Object.prototype.hasOwnProperty.call(g.valoresMensais, chavePeriodoAtivo) &&
-                          g.valoresMensais[chavePeriodoAtivo] !== g.valor && (
-                            <span className="text-[10px] text-stone-500 font-mono block">
-                              base: {brl(g.valor)}
-                            </span>
-                          )}
-                      </div>
+                      {editandoValorRapidoId === g.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center rounded-lg border border-amber-500/50 bg-[#1e1e1e] px-2 py-1 text-xs">
+                            <span className="text-stone-400 mr-1">R$</span>
+                            <input
+                              type="text"
+                              autoFocus
+                              value={valorRapidoInput}
+                              onChange={(e) => setValorRapidoInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  salvarValorMensalRapido(g);
+                                } else if (e.key === "Escape") {
+                                  setEditandoValorRapidoId(null);
+                                }
+                              }}
+                              placeholder="0,00"
+                              className="w-20 bg-transparent text-white font-mono outline-none"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => salvarValorMensalRapido(g)}
+                            className="rounded-lg bg-amber-500 hover:bg-amber-400 text-black p-1.5 cursor-pointer"
+                            title={`Salvar valor de ${periodo.mesTexto}`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditandoValorRapidoId(null)}
+                            className="rounded-lg bg-white/10 hover:bg-white/20 text-stone-300 p-1.5 cursor-pointer"
+                            title="Cancelar"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : g.valorVariavel ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const vMes = obterValorGastoFixoNoMes(g, periodo.ano, periodo.mesIndex);
+                            setEditandoValorRapidoId(g.id);
+                            setValorRapidoInput(vMes > 0 ? vMes.toFixed(2).replace(".", ",") : "");
+                          }}
+                          title={`Clique para informar ou editar o valor de ${periodo.rotuloExibicao}`}
+                          className="group/val text-right cursor-pointer"
+                        >
+                          <span
+                            className={cn(
+                              "font-display text-xs sm:text-sm font-bold font-mono block underline decoration-dotted underline-offset-4",
+                              gastoFixoTemValorDefinidoNoMes(g, periodo.ano, periodo.mesIndex) &&
+                                obterValorGastoFixoNoMes(g, periodo.ano, periodo.mesIndex) > 0
+                                ? "text-amber-300 group-hover/val:text-amber-200"
+                                : "text-stone-400 group-hover/val:text-amber-300"
+                            )}
+                          >
+                            {brl(obterValorGastoFixoNoMes(g, periodo.ano, periodo.mesIndex))}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="text-right">
+                          <span className="font-display text-xs sm:text-sm font-bold text-white font-mono block">
+                            {brl(obterValorGastoFixoNoMes(g, periodo.ano, periodo.mesIndex))}
+                          </span>
+                        </div>
+                      )}
 
                       {/* Botão de Alternar Status Pago / Pendente */}
                       <button
@@ -1599,17 +1963,17 @@ function GastosFixos() {
                         title="Toque para alternar entre Pago e Pendente"
                         className={cn(
                           "rounded-full px-2.5 py-1 text-[10px] font-bold border transition-all cursor-pointer flex items-center gap-1 shadow-sm",
-                          g.status === "Pago"
+                          statusItemMes === "Pago"
                             ? "bg-emerald-950/50 border-emerald-800/60 text-emerald-300 hover:bg-emerald-900/60"
                             : "bg-orange-950/50 border-orange-800/60 text-orange-300 hover:bg-orange-900/60"
                         )}
                       >
-                        {g.status === "Pago" ? (
+                        {statusItemMes === "Pago" ? (
                           <CheckCircle2 className="h-3 w-3 text-emerald-400" />
                         ) : (
                           <Clock className="h-3 w-3 text-orange-400" />
                         )}
-                        <span>{g.status}</span>
+                        <span>{statusItemMes}</span>
                       </button>
 
                       {/* Botão Editar Gasto */}
@@ -1633,7 +1997,8 @@ function GastosFixos() {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

@@ -947,7 +947,10 @@ function Dashboard() {
                         <div className="min-w-0">
                           <p className="font-medium text-white truncate">{v.descricao}</p>
                           <p className="text-[11px] text-stone-400">
-                            {v.categoria} • {v.formaPagamento}
+                            {v.categoria}
+                            {v.status === "Pago" && v.formaPagamento && v.formaPagamento !== "A definir"
+                              ? ` • ${v.formaPagamento}`
+                              : ""}
                           </p>
                         </div>
                       </div>
@@ -1249,7 +1252,7 @@ function Dashboard() {
         </div>
       </div>
 
-      {/* 5. Relatório de Evolução Mensal por Período */}
+      {/* 5. Relatório de Evolução por Período */}
       <div className="mt-4">
         <RelatorioEvolucaoMensal
           recebimentos={dadosBrutos?.recebimentos || []}
@@ -1257,10 +1260,9 @@ function Dashboard() {
           gastosVariaveis={dadosBrutos?.gastosVariaveis || []}
           comprasCartao={dadosBrutos?.comprasCartao || []}
           cartoes={dadosBrutos?.cartoes || []}
-          tipoContaInicial={tipoConta}
-          permitirFiltroTipoConta={true}
+          tipoConta={tipoConta}
           titulo="Relatório de Evolução"
-          subtitulo="Selecione o período de datas para acompanhar sua evolução de receitas, despesas fixas e variáveis."
+          subtitulo="Selecione a visão semanal, mensal ou anual para acompanhar sua evolução de receitas, despesas fixas e variáveis."
         />
       </div>
     </AppShell>

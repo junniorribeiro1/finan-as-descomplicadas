@@ -3,7 +3,8 @@ import { cn } from "@/lib/utils";
 import { brl } from "@/lib/mock-data";
 import { NOMES_MESES } from "@/lib/periodo";
 import {
-  calcularEvolucaoMensalPorPeriodo,
+  calcularEvolucaoPorPeriodo,
+  type GranularidadeEvolucao,
   type RecebimentoItem,
   type GastoFixoItem,
   type GastoVariavelItem,
@@ -26,8 +27,7 @@ interface RelatorioEvolucaoMensalProps {
   gastosVariaveis: GastoVariavelItem[];
   comprasCartao?: CompraCartaoItem[];
   cartoes?: CartaoItem[];
-  tipoContaInicial?: "pessoal" | "empresa" | "todos";
-  permitirFiltroTipoConta?: boolean;
+  tipoConta?: "pessoal" | "empresa" | "todos";
   titulo?: string;
   subtitulo?: string;
   compacto?: boolean;
@@ -42,49 +42,93 @@ function getMesesAtras(mesesAtras: number): { ano: number; mesIndex: number } {
   };
 }
 
+function toISODate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 export function RelatorioEvolucaoMensal({
   recebimentos,
   gastosFixos,
   gastosVariaveis,
   comprasCartao = [],
   cartoes = [],
-  tipoContaInicial = "todos",
-  permitirFiltroTipoConta = true,
+  tipoConta = "todos",
   titulo = "Relatório de Evolução",
-  subtitulo = "Acompanhe a evolução de receitas, despesas fixas e variáveis entre os períodos escolhidos.",
+  subtitulo = "Acompanhe a evolução semanal, mensal ou anual de receitas, despesas fixas e variáveis.",
   compacto = false,
 }: RelatorioEvolucaoMensalProps) {
   const hoje = new Date();
   const anoAtual = hoje.getFullYear();
   const mesAtual = hoje.getMonth();
 
+  const [granularidade, setGranularidade] = useState<GranularidadeEvolucao>("mensal");
+
+  // Semanal (datas exatas)
+  const [dataInicioSemanal, setDataInicioSemanal] = useState<string>(() => {
+    const d = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() - 27);
+    return toISODate(d);
+  });
+  const [dataFimSemanal, setDataFimSemanal] = useState<string>(() => toISODate(hoje));
+
+  // Mensal (mês/ano início e fim)
   const [inicioMes, setInicioMes] = useState<number>(() => getMesesAtras(5).mesIndex);
   const [inicioAno, setInicioAno] = useState<number>(() => getMesesAtras(5).ano);
   const [fimMes, setFimMes] = useState<number>(mesAtual);
   const [fimAno, setFimAno] = useState<number>(anoAtual);
-  const [tipoContaFiltro, setTipoContaFiltro] = useState<"pessoal" | "empresa" | "todos">(
-    tipoContaInicial
-  );
+
+  // Anual (ano início e fim)
+  const [anoIniAnual, setAnoIniAnual] = useState<number>(anoAtual - 1);
+  const [anoFimAnual, setAnoFimAnual] = useState<number>(anoAtual);
+
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const anosDisponiveis = useMemo(() => {
     const anos = new Set<number>();
-    for (let y = anoAtual - 3; y <= anoAtual + 2; y++) anos.add(y);
+    for (let y = anoAtual - 4; y <= anoAtual + 2; y++) anos.add(y);
     return Array.from(anos).sort((a, b) => a - b);
   }, [anoAtual]);
 
-  const tipoContaEfetivo = permitirFiltroTipoConta ? tipoContaFiltro : tipoContaInicial;
+  const { dataInicioISO, dataFimISO } = useMemo(() => {
+    if (granularidade === "semanal") {
+      return {
+        dataInicioISO: dataInicioSemanal,
+        dataFimISO: dataFimSemanal,
+      };
+    }
+    if (granularidade === "anual") {
+      return {
+        dataInicioISO: `${anoIniAnual}-01-01`,
+        dataFimISO: `${anoFimAnual}-12-31`,
+      };
+    }
+    const ultimoDiaFim = new Date(fimAno, fimMes + 1, 0).getDate();
+    return {
+      dataInicioISO: `${inicioAno}-${String(inicioMes + 1).padStart(2, "0")}-01`,
+      dataFimISO: `${fimAno}-${String(fimMes + 1).padStart(2, "0")}-${String(ultimoDiaFim).padStart(2, "0")}`,
+    };
+  }, [
+    granularidade,
+    dataInicioSemanal,
+    dataFimSemanal,
+    inicioAno,
+    inicioMes,
+    fimAno,
+    fimMes,
+    anoIniAnual,
+    anoFimAnual,
+  ]);
 
   const relatorio = useMemo(() => {
-    return calcularEvolucaoMensalPorPeriodo({
+    return calcularEvolucaoPorPeriodo({
       recebimentos,
       gastosFixos,
       gastosVariaveis,
       comprasCartao,
       cartoes,
-      inicio: { ano: inicioAno, mesIndex: inicioMes },
-      fim: { ano: fimAno, mesIndex: fimMes },
-      tipoConta: tipoContaEfetivo,
+      granularidade,
+      dataInicio: dataInicioISO,
+      dataFim: dataFimISO,
+      tipoConta,
     });
   }, [
     recebimentos,
@@ -92,39 +136,11 @@ export function RelatorioEvolucaoMensal({
     gastosVariaveis,
     comprasCartao,
     cartoes,
-    inicioAno,
-    inicioMes,
-    fimAno,
-    fimMes,
-    tipoContaEfetivo,
+    granularidade,
+    dataInicioISO,
+    dataFimISO,
+    tipoConta,
   ]);
-
-  const aplicarAtalho = (tipo: "3m" | "6m" | "ano" | "12m") => {
-    if (tipo === "3m") {
-      const ini = getMesesAtras(2);
-      setInicioAno(ini.ano);
-      setInicioMes(ini.mesIndex);
-      setFimAno(anoAtual);
-      setFimMes(mesAtual);
-    } else if (tipo === "6m") {
-      const ini = getMesesAtras(5);
-      setInicioAno(ini.ano);
-      setInicioMes(ini.mesIndex);
-      setFimAno(anoAtual);
-      setFimMes(mesAtual);
-    } else if (tipo === "ano") {
-      setInicioAno(anoAtual);
-      setInicioMes(0);
-      setFimAno(anoAtual);
-      setFimMes(11);
-    } else {
-      const ini = getMesesAtras(11);
-      setInicioAno(ini.ano);
-      setInicioMes(ini.mesIndex);
-      setFimAno(anoAtual);
-      setFimMes(mesAtual);
-    }
-  };
 
   const maxValorGrafico = useMemo(() => {
     const max = Math.max(
@@ -134,9 +150,36 @@ export function RelatorioEvolucaoMensal({
     return Math.ceil(max * 1.15);
   }, [relatorio.meses]);
 
+  const rotuloUnidade =
+    granularidade === "semanal"
+      ? relatorio.meses.length === 1
+        ? "semana"
+        : "semanas"
+      : granularidade === "anual"
+        ? relatorio.meses.length === 1
+          ? "ano"
+          : "anos"
+        : relatorio.meses.length === 1
+          ? "mês"
+          : "meses";
+
+  const rotuloColunaPeriodo =
+    granularidade === "semanal"
+      ? "Semana"
+      : granularidade === "anual"
+        ? "Ano"
+        : "Mês / Ano";
+
+  const rotuloMedia =
+    granularidade === "semanal"
+      ? "Média semanal"
+      : granularidade === "anual"
+        ? "Média anual"
+        : "Média mensal";
+
   const exportarCSV = () => {
     const header = [
-      "Mes/Ano",
+      rotuloColunaPeriodo,
       "Receitas",
       "Despesas Fixas",
       "Despesas Variaveis",
@@ -160,7 +203,7 @@ export function RelatorioEvolucaoMensal({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `relatorio-evolucao-${inicioAno}-${inicioMes + 1}_a_${fimAno}-${fimMes + 1}.csv`;
+    a.download = `relatorio-evolucao-${granularidade}-${dataInicioISO}_a_${dataFimISO}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -187,31 +230,33 @@ export function RelatorioEvolucaoMensal({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {permitirFiltroTipoConta && (
-            <div className="inline-flex items-center rounded-xl bg-[#1e1e1e] p-1 border border-white/[0.08] text-[11px]">
-              {(
-                [
-                  { id: "todos", label: "Consolidado" },
-                  { id: "pessoal", label: "Pessoal" },
-                  { id: "empresa", label: "Empresa" },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setTipoContaFiltro(opt.id)}
-                  className={cn(
-                    "px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer",
-                    tipoContaFiltro === opt.id
-                      ? "bg-[#F97316] text-white"
-                      : "text-stone-400 hover:text-white"
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
+          {/* Seletor de Granularidade: Semanal | Mensal | Anual */}
+          <div className="inline-flex items-center rounded-xl bg-[#1e1e1e] p-1 border border-white/[0.08] text-[11px]">
+            {(
+              [
+                { id: "semanal", label: "Semanal" },
+                { id: "mensal", label: "Mensal" },
+                { id: "anual", label: "Anual" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setGranularidade(opt.id);
+                  setHoverIdx(null);
+                }}
+                className={cn(
+                  "px-3 py-1 rounded-lg font-semibold transition-all cursor-pointer",
+                  granularidade === opt.id
+                    ? "bg-[#F97316] text-white shadow-sm"
+                    : "text-stone-400 hover:text-white"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
           <button
             type="button"
@@ -224,86 +269,125 @@ export function RelatorioEvolucaoMensal({
         </div>
       </div>
 
-      {/* Filtros de Período */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#1a1a1c] p-3">
+      {/* Filtros de Período conforme a granularidade */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#1a1a1c] p-3">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-stone-300 mr-1">
             <Calendar className="h-3.5 w-3.5 text-[#F97316]" />
             Período:
           </span>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-stone-500">De</span>
-            <select
-              value={inicioMes}
-              onChange={(e) => setInicioMes(Number(e.target.value))}
-              className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
-            >
-              {NOMES_MESES.map((m, idx) => (
-                <option key={m} value={idx} className="bg-[#121214]">
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={inicioAno}
-              onChange={(e) => setInicioAno(Number(e.target.value))}
-              className="rounded-lg border border-white/10 bg-[#121214] px-2 py-1.5 text-xs text-white outline-none cursor-pointer"
-            >
-              {anosDisponiveis.map((y) => (
-                <option key={y} value={y} className="bg-[#121214]">
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
+          {granularidade === "semanal" && (
+            <>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-stone-500">De</span>
+                <input
+                  type="date"
+                  value={dataInicioSemanal}
+                  onChange={(e) => setDataInicioSemanal(e.target.value)}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-stone-500">Até</span>
+                <input
+                  type="date"
+                  value={dataFimSemanal}
+                  onChange={(e) => setDataFimSemanal(e.target.value)}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none"
+                />
+              </div>
+            </>
+          )}
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-stone-500">Até</span>
-            <select
-              value={fimMes}
-              onChange={(e) => setFimMes(Number(e.target.value))}
-              className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
-            >
-              {NOMES_MESES.map((m, idx) => (
-                <option key={m} value={idx} className="bg-[#121214]">
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={fimAno}
-              onChange={(e) => setFimAno(Number(e.target.value))}
-              className="rounded-lg border border-white/10 bg-[#121214] px-2 py-1.5 text-xs text-white outline-none cursor-pointer"
-            >
-              {anosDisponiveis.map((y) => (
-                <option key={y} value={y} className="bg-[#121214]">
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+          {granularidade === "mensal" && (
+            <>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-stone-500">De</span>
+                <select
+                  value={inicioMes}
+                  onChange={(e) => setInicioMes(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {NOMES_MESES.map((m, idx) => (
+                    <option key={m} value={idx} className="bg-[#121214]">
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={inicioAno}
+                  onChange={(e) => setInicioAno(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {anosDisponiveis.map((y) => (
+                    <option key={y} value={y} className="bg-[#121214]">
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-        {/* Atalhos rápidos */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: "3m", label: "3 meses" },
-              { id: "6m", label: "6 meses" },
-              { id: "ano", label: `Ano ${anoAtual}` },
-              { id: "12m", label: "12 meses" },
-            ] as const
-          ).map((at) => (
-            <button
-              key={at.id}
-              type="button"
-              onClick={() => aplicarAtalho(at.id)}
-              className="rounded-lg border border-white/10 bg-white/[0.04] hover:bg-orange-500/15 hover:border-orange-500/30 px-2.5 py-1 text-[11px] font-medium text-stone-300 hover:text-orange-300 transition-colors cursor-pointer"
-            >
-              {at.label}
-            </button>
-          ))}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-stone-500">Até</span>
+                <select
+                  value={fimMes}
+                  onChange={(e) => setFimMes(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {NOMES_MESES.map((m, idx) => (
+                    <option key={m} value={idx} className="bg-[#121214]">
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={fimAno}
+                  onChange={(e) => setFimAno(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {anosDisponiveis.map((y) => (
+                    <option key={y} value={y} className="bg-[#121214]">
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+
+          {granularidade === "anual" && (
+            <>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-stone-500">De</span>
+                <select
+                  value={anoIniAnual}
+                  onChange={(e) => setAnoIniAnual(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {anosDisponiveis.map((y) => (
+                    <option key={y} value={y} className="bg-[#121214]">
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-stone-500">Até</span>
+                <select
+                  value={anoFimAnual}
+                  onChange={(e) => setAnoFimAnual(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-[#121214] px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {anosDisponiveis.map((y) => (
+                    <option key={y} value={y} className="bg-[#121214]">
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -318,7 +402,7 @@ export function RelatorioEvolucaoMensal({
             {brl(relatorio.totalReceitas)}
           </p>
           <p className="mt-1 text-[11px] text-stone-400">
-            Média mensal: {brl(relatorio.mediaReceitas)}
+            {rotuloMedia}: {brl(relatorio.mediaReceitas)}
           </p>
         </div>
 
@@ -331,7 +415,7 @@ export function RelatorioEvolucaoMensal({
             {brl(relatorio.totalGastosFixos)}
           </p>
           <p className="mt-1 text-[11px] text-stone-400">
-            {relatorio.meses.length} {relatorio.meses.length === 1 ? "mês" : "meses"} analisados
+            {relatorio.meses.length} {rotuloUnidade} analisados
           </p>
         </div>
 
@@ -378,12 +462,11 @@ export function RelatorioEvolucaoMensal({
         </div>
       </div>
 
-      {/* Gráfico de Evolução Mensal */}
+      {/* Gráfico de Evolução */}
       <div className="rounded-xl border border-white/[0.06] bg-[#121214] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <span className="text-xs font-semibold text-stone-300">
-            Evolução Mês a Mês ({relatorio.meses.length}{" "}
-            {relatorio.meses.length === 1 ? "mês" : "meses"})
+            Evolução {granularidade === "semanal" ? "Semanal" : granularidade === "anual" ? "Anual" : "Mensal"} ({relatorio.meses.length} {rotuloUnidade})
           </span>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-stone-400">
             <span className="flex items-center gap-1.5">
@@ -399,7 +482,7 @@ export function RelatorioEvolucaoMensal({
         </div>
 
         <div className="relative h-48 w-full overflow-x-auto">
-          <div className="flex items-end justify-between gap-1.5 h-full min-w-[420px] px-1 pb-6 relative">
+          <div className="flex items-end justify-between gap-1.5 h-full min-w-[360px] px-1 pb-6 relative">
             {relatorio.meses.map((item, idx) => {
               const hRec = (item.receitas / maxValorGrafico) * 100;
               const hFix = (item.gastosFixos / maxValorGrafico) * 100;
@@ -420,17 +503,17 @@ export function RelatorioEvolucaoMensal({
                     <div
                       title={`Receitas: ${brl(item.receitas)}`}
                       style={{ height: `${Math.min(100, Math.max(item.receitas > 0 ? 4 : 0, hRec))}%` }}
-                      className="w-full max-w-[12px] bg-emerald-500 rounded-t-sm transition-all duration-300"
+                      className="w-full max-w-[14px] bg-emerald-500 rounded-t-sm transition-all duration-300"
                     />
                     <div
                       title={`Fixas: ${brl(item.gastosFixos)}`}
                       style={{ height: `${Math.min(100, Math.max(item.gastosFixos > 0 ? 4 : 0, hFix))}%` }}
-                      className="w-full max-w-[12px] bg-amber-500 rounded-t-sm transition-all duration-300"
+                      className="w-full max-w-[14px] bg-amber-500 rounded-t-sm transition-all duration-300"
                     />
                     <div
                       title={`Variáveis + Cartão: ${brl(varMaisCartao)}`}
                       style={{ height: `${Math.min(100, Math.max(varMaisCartao > 0 ? 4 : 0, hVar))}%` }}
-                      className="w-full max-w-[12px] bg-rose-500 rounded-t-sm transition-all duration-300"
+                      className="w-full max-w-[14px] bg-rose-500 rounded-t-sm transition-all duration-300"
                     />
                   </div>
                   <span className="absolute -bottom-5 text-[10px] text-stone-400 whitespace-nowrap">
@@ -442,7 +525,7 @@ export function RelatorioEvolucaoMensal({
           </div>
         </div>
 
-        {/* Detalhe do mês em hover */}
+        {/* Detalhe em hover */}
         {hoverIdx !== null && relatorio.meses[hoverIdx] && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#1a1a1d] px-3 py-2 text-xs">
             <span className="font-bold text-white">
@@ -476,18 +559,18 @@ export function RelatorioEvolucaoMensal({
         )}
       </div>
 
-      {/* Tabela Detalhada Mês a Mês */}
+      {/* Tabela Detalhada */}
       <div className="overflow-x-auto rounded-xl border border-white/[0.06]">
         <table className="w-full text-left text-xs">
           <thead className="bg-white/[0.04] text-[10px] uppercase tracking-wider text-stone-400">
             <tr>
-              <th className="px-3.5 py-2.5 font-semibold">Mês / Ano</th>
+              <th className="px-3.5 py-2.5 font-semibold">{rotuloColunaPeriodo}</th>
               <th className="px-3.5 py-2.5 font-semibold text-right">Receitas</th>
               <th className="px-3.5 py-2.5 font-semibold text-right">Desp. Fixas</th>
               <th className="px-3.5 py-2.5 font-semibold text-right">Desp. Variáveis</th>
               <th className="px-3.5 py-2.5 font-semibold text-right">Cartão</th>
               <th className="px-3.5 py-2.5 font-semibold text-right">Total Despesas</th>
-              <th className="px-3.5 py-2.5 font-semibold text-right">Saldo do Mês</th>
+              <th className="px-3.5 py-2.5 font-semibold text-right">Saldo</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-white/[0.05] bg-[#121214]">
